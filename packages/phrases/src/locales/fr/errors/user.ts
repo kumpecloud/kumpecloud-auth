@@ -1,4 +1,5 @@
 const user = {
+  id_already_in_use: "Cet identifiant d'utilisateur est déjà utilisé.",
   username_already_in_use: "Ce nom d'utilisateur est déjà utilisé.",
   username_starts_with_number: "Le nom d'utilisateur ne peut pas commencer par un chiffre.",
   username_invalid_charset_hard:
@@ -21,6 +22,8 @@ const user = {
   sso_identity_not_exist: "Le compte SSO d'entreprise n'a pas encore été enregistré.",
   identity_already_in_use: 'Le compte social a été enregistré.',
   social_account_exists_in_profile: 'Vous avez déjà associé ce compte social.',
+  social_provider_already_linked:
+    'Un autre compte de ce fournisseur est déjà associé. Connectez-vous avec le compte associé ou par une autre méthode.',
   cannot_delete_self: 'Vous ne pouvez pas vous supprimer vous-même.',
   sign_up_method_not_enabled: "Cette méthode d'inscription n'est pas activée.",
   sign_in_method_not_enabled: "Cette méthode de connexion n'est pas activée.",
@@ -47,10 +50,20 @@ const user = {
   missing_mfa: 'Vous devez lier un MFA supplémentaire avant de vous connecter.',
   totp_already_in_use: 'TOTP est déjà utilisé.',
   backup_code_already_in_use: 'Le code de sauvegarde est déjà utilisé.',
+  email_mfa_already_in_use: 'La MFA par code de vérification par e-mail est déjà utilisée.',
+  phone_mfa_already_in_use: 'La MFA par code de vérification par SMS est déjà utilisée.',
+  email_mfa_requires_primary_email:
+    "L'utilisateur a besoin d'une adresse e-mail principale pour utiliser la MFA par code de vérification par e-mail.",
+  phone_mfa_requires_primary_phone:
+    "L'utilisateur a besoin d'un numéro de téléphone principal pour utiliser la MFA par code de vérification par SMS.",
   password_algorithm_required: 'Algorithme de mot de passe est requis.',
   password_and_digest:
     'Vous ne pouvez pas définir à la fois un mot de passe en texte brut et un digest de mot de passe.',
   personal_access_token_name_exists: "Le nom du jeton d'accès personnel existe déjà.",
+  personal_access_token_limit_exceeded:
+    "Vous pouvez avoir au maximum {{limit}} jetons d'accès personnels actifs.",
+  personal_access_token_invalid_expiration:
+    "La date d'expiration doit être dans le futur et ne pas dépasser {{maxDays}} jours à partir de maintenant.",
   totp_secret_invalid: 'Le secret TOTP fourni est invalide.',
   wrong_backup_code_format: 'Le format du code de sauvegarde est invalide.',
   username_required:

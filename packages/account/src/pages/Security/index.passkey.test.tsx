@@ -11,22 +11,25 @@ import renderWithPageContext, {
   mockAccountCenterSettings,
   mockSignInExperienceSettings,
 } from '@ac/__mocks__/RenderWithPageContext';
-import { securityRoute, verifiedActionRoute } from '@ac/constants/routes';
+import { securityRoute } from '@ac/constants/routes';
 
+import { getLogtoConfig, updateLogtoConfig } from '../../apis/logto-config';
 import { getMfaSettings, getMfaVerifications, updateMfaSettings } from '../../apis/mfa';
 
 import Security from '.';
 
-jest.mock('@ac/constants/env', () => ({
-  __esModule: true,
-  isDevFeaturesEnabled: true,
-}));
-
 const mockGetAccessToken = jest.fn().mockResolvedValue('access-token');
+const mockGetIdTokenClaims = jest.fn().mockResolvedValue({
+  acr: 'urn:logto:acr:1fa',
+  auth_time: Math.floor(Date.now() / 1000) - 60,
+});
+const mockSignIn = jest.fn();
 
 jest.mock('@logto/react', () => ({
   useLogto: () => ({
     getAccessToken: mockGetAccessToken,
+    getIdTokenClaims: mockGetIdTokenClaims,
+    signIn: mockSignIn,
   }),
 }));
 
@@ -36,11 +39,23 @@ jest.mock('../../apis/mfa', () => ({
   updateMfaSettings: jest.fn(),
 }));
 
+jest.mock('../../apis/logto-config', () => ({
+  getLogtoConfig: jest.fn(),
+  updateLogtoConfig: jest.fn(),
+}));
+
 const mockGetMfaSettings = getMfaSettings as jest.MockedFunction<typeof getMfaSettings>;
 const mockGetMfaVerifications = getMfaVerifications as jest.MockedFunction<
   typeof getMfaVerifications
 >;
 const mockUpdateMfaSettings = updateMfaSettings as jest.MockedFunction<typeof updateMfaSettings>;
+const mockGetLogtoConfig = getLogtoConfig as jest.MockedFunction<typeof getLogtoConfig>;
+const mockUpdateLogtoConfig = updateLogtoConfig as jest.MockedFunction<typeof updateLogtoConfig>;
+
+const mockLogtoConfigResponse = {
+  mfa: { skipped: false, skipMfaOnSignIn: true },
+  passkeySignIn: { skipped: false },
+};
 
 const renderSecurity = ({
   factors,
@@ -54,7 +69,6 @@ const renderSecurity = ({
   return renderWithPageContext(
     <Routes>
       <Route path={securityRoute} element={<Security />} />
-      <Route path={verifiedActionRoute} element={<div>verified action page</div>} />
     </Routes>,
     {
       initialEntries: [securityRoute],
@@ -77,7 +91,7 @@ const renderSecurity = ({
         experienceSettings: {
           ...mockSignInExperienceSettings,
           socialConnectors: [],
-          mfa: { policy: MfaPolicy.UserControlled, factors },
+          mfa: { policy: MfaPolicy.PromptAtSignInAndSignUp, factors },
           passkeySignIn: { enabled: true },
         },
       },
@@ -89,8 +103,10 @@ describe('<Security /> with passkey sign-in enabled', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockGetAccessToken.mockResolvedValue('access-token');
-    mockGetMfaSettings.mockResolvedValue({ skipMfaOnSignIn: true });
-    mockUpdateMfaSettings.mockResolvedValue({ skipMfaOnSignIn: true });
+    mockGetMfaSettings.mockResolvedValue({ skipMfaOnSignIn: true, required: false });
+    mockUpdateMfaSettings.mockResolvedValue({ skipMfaOnSignIn: true, required: false });
+    mockGetLogtoConfig.mockResolvedValue(mockLogtoConfigResponse);
+    mockUpdateLogtoConfig.mockResolvedValue(mockLogtoConfigResponse);
     window.sessionStorage.clear();
   });
 
@@ -156,7 +172,11 @@ describe('<Security /> with passkey sign-in enabled', () => {
   });
 
   it('warns to add a second verification method when only a passkey is configured', async () => {
-    mockGetMfaSettings.mockResolvedValue({ skipMfaOnSignIn: false });
+    mockGetMfaSettings.mockResolvedValue({
+      skipMfaOnSignIn: false,
+      enabled: true,
+      required: false,
+    });
     const { queryByText } = renderSecurity({
       factors: [MfaFactor.TOTP, MfaFactor.WebAuthn],
       mfaVerifications: [
@@ -174,7 +194,7 @@ describe('<Security /> with passkey sign-in enabled', () => {
   });
 
   it('does not warn when a non-passkey second factor is configured alongside the passkey', async () => {
-    mockGetMfaSettings.mockResolvedValue({ skipMfaOnSignIn: false });
+    mockGetMfaSettings.mockResolvedValue({ skipMfaOnSignIn: false, required: false });
     const { queryByText } = renderSecurity({
       factors: [MfaFactor.TOTP, MfaFactor.WebAuthn],
       mfaVerifications: [

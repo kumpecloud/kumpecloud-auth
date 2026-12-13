@@ -72,8 +72,15 @@ const user_details = {
   },
   mfa: {
     field_name: 'Wieloetapowa autoryzacja',
+    require_mfa: 'Wymagaj konfiguracji MFA',
+    require_mfa_description:
+      'Ten użytkownik musi skonfigurować co najmniej jeden czynnik MFA przed ukończeniem logowania. Nie może pominąć konfiguracji.',
     field_description: 'Ten użytkownik włączył autoryzację dwuetapową.',
     name_column: 'Wieloetapowa autoryzacja',
+    implicit_factor_tip:
+      'Ten użytkownik ma zweryfikowany adres e-mail lub numer telefonu, więc liczy się on jako weryfikacja dwuetapowa bez konfiguracji. Aby uwzględniać tylko użytkowników, którzy ją skonfigurowali, zmień "Weryfikacja dwuetapowa przez e-mail/SMS" na stronie uwierzytelniania wieloskładnikowego.',
+    not_counted_factor_tip:
+      'Ten składnik nie liczy się jako weryfikacja dwuetapowa, ponieważ użytkownik nie ma odpowiedniego głównego adresu e-mail lub numeru telefonu albo składnik jest wyłączony na stronie uwierzytelniania wieloskładnikowego. Możesz go usunąć.',
     field_description_empty: 'Ten użytkownik nie włączył autoryzacji dwuetapowej.',
     deletion_confirmation:
       'Usuwasz istniejące <name/> w celu weryfikacji dwuetapowej. Czy na pewno chcesz kontynuować?',
@@ -95,6 +102,11 @@ const user_details = {
     'Czy na pewno chcesz aktywować tego użytkownika? Umożliwi to wszystkie próby logowania dla tego użytkownika.',
   reactivate_action: 'Aktywuj',
   user_reactivated: 'Użytkownik został aktywowany.',
+  unlock_user: 'Odblokuj użytkownika',
+  unlock_user_reminder:
+    'Czy na pewno chcesz odblokować tego użytkownika? Spowoduje to usunięcie wszystkich blokad powstałych w wyniku nieudanych prób logowania i weryfikacji bezpieczeństwa. Odblokuj ręcznie tylko wtedy, gdy potwierdzisz tożsamość użytkownika i upewnisz się, że nie miały miejsca nieautoryzowane próby dostępu.',
+  unlock_action: 'Odblokuj',
+  user_unlocked: 'Użytkownik został odblokowany.',
   roles: {
     name_column: 'Rola użytkownika',
     description_column: 'Opis',
@@ -182,7 +194,7 @@ const user_details = {
     access_created_at_column: 'Dostęp utworzono',
     revoke_access_title: 'Cofnąć dostęp?',
     revoke_access_description:
-      'Ta operacja cofnie dostęp aplikacji do konta tego użytkownika na wszystkich urządzeniach. Użytkownik musi ponownie udzielić autoryzacji, aby przywrócić dostęp.',
+      'Ta operacja cofnie dostęp aplikacji do konta tego użytkownika na wszystkich urządzeniach. Użytkownik musi ponownie udzielić autoryzacji, aby przywrócić dostęp. Wcześniej wydane tokeny dostępu mogą pozostać ważne do czasu ich wygaśnięcia.',
   },
   connections: {
     title: 'Połączenie',

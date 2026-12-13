@@ -73,8 +73,15 @@ const user_details = {
   },
   mfa: {
     field_name: 'Çok faktörlü kimlik doğrulama',
+    require_mfa: 'MFA kurulumunu zorunlu kıl',
+    require_mfa_description:
+      'Bu kullanıcı oturum açmayı tamamlamadan önce en az bir MFA faktörü kurmalıdır. Kurulum atlanamaz.',
     field_description: 'Bu kullanıcı 2 adımlı kimlik doğrulama faktörlerini etkinleştirdi.',
     name_column: 'Çok Faktörlü Kimlik Doğrulama',
+    implicit_factor_tip:
+      'Bu kullanıcının doğrulanmış bir e-posta adresi veya telefon numarası olduğundan, ayarlanmadan 2 adımlı doğrulama sayılır. Yalnızca bunu ayarlayan kullanıcıları saymak için çok faktörlü kimlik doğrulama sayfasında "E-posta/SMS ile 2 adımlı doğrulama" ayarını değiştirin.',
+    not_counted_factor_tip:
+      'Bu faktör 2 adımlı doğrulama için sayılmaz, çünkü kullanıcının eşleşen bir birincil e-posta adresi veya telefon numarası yok ya da faktör çok faktörlü kimlik doğrulama sayfasında kapalı. Bunu kaldırabilirsiniz.',
     field_description_empty:
       'Bu kullanıcı 2 aşamalı kimlik doğrulama faktörlerini etkinleştirmedi.',
     deletion_confirmation:
@@ -97,6 +104,11 @@ const user_details = {
     'Bu kullanıcının yeniden etkinleştirmek istediğinizden emin misiniz? Böyle yapmak, bu kullanıcı için giriş girişimlerine izin verecektir.',
   reactivate_action: 'Yeniden Etkinleştir',
   user_reactivated: 'Kullanıcı yeniden etkinleştirildi.',
+  unlock_user: 'Kullanıcının kilidini aç',
+  unlock_user_reminder:
+    'Bu kullanıcının kilidini açmak istediğinizden emin misiniz? Bu işlem, başarısız oturum açma ve güvenlik doğrulama denemelerinden kaynaklanan tüm kilitleri temizler. Yalnızca kullanıcının kimliğini doğruladıysanız ve yetkisiz erişim girişimi olmadığından emin olduysanız manuel olarak kilidi açın.',
+  unlock_action: 'Kilidi aç',
+  user_unlocked: 'Kullanıcının kilidi açıldı.',
   roles: {
     name_column: 'Kullanıcı rolü',
     description_column: 'Açıklama',
@@ -185,7 +197,7 @@ const user_details = {
     access_created_at_column: 'Erişim oluşturulma zamanı',
     revoke_access_title: 'Erişim iptal edilsin mi?',
     revoke_access_description:
-      'Bu işlem uygulamanın bu kullanıcının hesabına tüm cihazlardaki erişimini iptal eder. Erişimi geri yüklemek için kullanıcı yeniden yetkilendirme yapmalıdır.',
+      'Bu işlem uygulamanın bu kullanıcının hesabına tüm cihazlardaki erişimini iptal eder. Erişimi geri yüklemek için kullanıcı yeniden yetkilendirme yapmalıdır. Daha önce verilmiş erişim belirteçleri süreleri dolana kadar geçerli kalabilir.',
   },
   connections: {
     title: 'Bağlantı',

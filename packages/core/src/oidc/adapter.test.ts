@@ -1,9 +1,15 @@
-import { accountCenterApplicationId, demoAppApplicationId, type Application } from '@logto/schemas';
+import {
+  accountCenterApplicationId,
+  adminTenantId,
+  demoAppApplicationId,
+  deviceDemoAppApplicationId,
+  type Application,
+} from '@logto/schemas';
 import { createMockUtils } from '@logto/shared/esm';
 import snakecaseKeys from 'snakecase-keys';
 
 import { mockApplication } from '#src/__mocks__/index.js';
-import type { EnvSet } from '#src/env-set/index.js';
+import { EnvSet } from '#src/env-set/index.js';
 import { mockEnvSet } from '#src/test-utils/env-set.js';
 import { MockQueries } from '#src/test-utils/tenant.js';
 
@@ -25,10 +31,9 @@ const { default: postgresAdapter } = await import('./adapter.js');
 const oidcModelInstances = {
   upsertInstance: jest.fn(),
   findPayloadById: jest.fn(),
-  findPayloadByPayloadField: jest.fn(),
   findPayloadByUid: jest.fn(),
   findPayloadByUserCode: jest.fn(),
-  consumeInstanceById: jest.fn(),
+  consumeInstanceById: jest.fn(async () => true),
   destroyInstanceById: jest.fn(),
   revokeInstanceByGrantId: jest.fn(),
 };
@@ -149,6 +154,23 @@ describe('postgres Adapter', () => {
     expect(revokeInstanceByGrantId).toBeCalledWith(modelName, grantId);
   });
 
+  it.each([
+    ['AuthorizationCode', { error: 'invalid_grant' }],
+    ['DeviceCode', { error: 'invalid_grant' }],
+    [
+      'PushedAuthorizationRequest',
+      {
+        error: 'invalid_request_uri',
+        error_description: 'request_uri is invalid, expired, or was already used',
+      },
+    ],
+  ])('rejects %s once it is no longer consumable', async (modelName, expected) => {
+    consumeInstanceById.mockResolvedValueOnce(false);
+    const adapter = postgresAdapter(mockEnvSet, queries, modelName);
+
+    await expect(adapter.consume('fooId')).rejects.toMatchObject(expected);
+  });
+
   it('includes runtime custom-domain redirect URI for Account Center built-in app', async () => {
     const customDomain = 'https://account.custom.test';
     const adapter = postgresAdapter(mockBuiltInAppEnvSet(customDomain), queries, 'Client');
@@ -175,5 +197,151 @@ describe('postgres Adapter', () => {
     expect(application?.post_logout_redirect_uris).toEqual(
       expect.arrayContaining([`${customDomain}/demo-app`])
     );
+  });
+
+  it('restricts built-in Device Demo App to basic OIDC scopes and custom-domain post-logout URI', async () => {
+    const customDomain = 'https://device.custom.test';
+    const adapter = postgresAdapter(mockBuiltInAppEnvSet(customDomain), queries, 'Client');
+
+    const application = await adapter.find(deviceDemoAppApplicationId);
+    expect(application).toBeDefined();
+
+    expect(application?.scope).toBe('openid offline_access profile email');
+    expect(application?.post_logout_redirect_uris).toEqual(
+      expect.arrayContaining([`${customDomain}/device-demo-app`])
+    );
+  });
+});
+
+/**
+ * Load the adapter (and its error classes) after resetting the module registry, so the error
+ * classes asserted below share the identities of the ones the adapter throws.
+ */
+const loadClientAdapter = async ({
+  isSsrfProtectionEnabled = true,
+  ssrfAllowedAddresses = [],
+  isMultiTenancy = false,
+  cimdEnabled = true,
+  tenantId = mockEnvSet.tenantId,
+  findApplicationById,
+}: {
+  isSsrfProtectionEnabled?: boolean;
+  ssrfAllowedAddresses?: string[];
+  isMultiTenancy?: boolean;
+  cimdEnabled?: boolean;
+  tenantId?: string;
+  findApplicationById: jest.Mock;
+}) => {
+  jest.resetModules();
+  mockEsm('#src/env-set/index.js', () => ({
+    EnvSet: {
+      values: {
+        ...EnvSet.values,
+        isSsrfProtectionEnabled,
+        ssrfAllowedAddresses,
+        isMultiTenancy,
+      },
+    },
+  }));
+
+  /**
+   * Sequential imports on purpose: concurrent `import()` calls after `jest.resetModules()`
+   * race the ESM linking of the shared dependency graph ("Module status must not be unlinked
+   * or linking").
+   */
+  const { default: loadedAdapter } = await import('./adapter.js');
+  const { errors } = await import('oidc-provider');
+
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- minimal env-set stub scoped to the fields the adapter reads
+  const envSet = {
+    tenantId,
+    oidc: { ...mockEnvSet.oidc, cimdEnabled },
+    endpoint: mockEnvSet.endpoint,
+  } as EnvSet;
+  const adapter = loadedAdapter(
+    envSet,
+    new MockQueries({ applications: { findApplicationById } }),
+    'Client'
+  );
+
+  return {
+    // eslint-disable-next-line unicorn/no-array-callback-reference -- `Adapter#find` is not an array method
+    findClient: async (clientId: string) => adapter.find(clientId),
+    errors,
+  };
+};
+
+describe('built-in client tenant isolation', () => {
+  it.each([false, true])(
+    'returns undefined for device-demo-app on the admin tenant (isMultiTenancy=%s)',
+    async (isMultiTenancy) => {
+      const findApplicationById = jest.fn();
+      const { findClient } = await loadClientAdapter({
+        tenantId: adminTenantId,
+        isMultiTenancy,
+        findApplicationById,
+      });
+
+      await expect(findClient(deviceDemoAppApplicationId)).resolves.toBeUndefined();
+      expect(findApplicationById).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns undefined for demo-app on the admin tenant in OSS', async () => {
+    const findApplicationById = jest.fn();
+    const { findClient } = await loadClientAdapter({
+      tenantId: adminTenantId,
+      isMultiTenancy: false,
+      findApplicationById,
+    });
+
+    await expect(findClient(demoAppApplicationId)).resolves.toBeUndefined();
+    expect(findApplicationById).not.toHaveBeenCalled();
+  });
+
+  it('resolves demo-app on the admin tenant in multi-tenancy mode', async () => {
+    const findApplicationById = jest.fn();
+    const { findClient } = await loadClientAdapter({
+      tenantId: adminTenantId,
+      isMultiTenancy: true,
+      findApplicationById,
+    });
+
+    await expect(findClient(demoAppApplicationId)).resolves.toMatchObject({
+      client_id: demoAppApplicationId,
+    });
+    expect(findApplicationById).not.toHaveBeenCalled();
+  });
+});
+
+describe('client adapter `find` fallback contract', () => {
+  const registeredClientId = 'some_client_id';
+  const cimdClientId = 'https://client.example.com/metadata.json';
+
+  it('resolves a CIMD client ID to undefined without a database lookup while CIMD is effectively enabled', async () => {
+    const findApplicationById = jest.fn();
+    const { findClient } = await loadClientAdapter({ findApplicationById });
+
+    await expect(findClient(cimdClientId)).resolves.toBeUndefined();
+    expect(findApplicationById).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['CIMD is disabled for the tenant', { cimdEnabled: false }],
+    ['SSRF protection is off', { isSsrfProtectionEnabled: false }],
+    ['private addresses are allowlisted', { ssrfAllowedAddresses: ['10.0.0.0/8'] }],
+  ])('looks a CIMD client ID up as a registered application when %s', async (_, flags) => {
+    const findApplicationById = jest.fn().mockRejectedValue(new Error('not found'));
+    const { findClient, errors } = await loadClientAdapter({ ...flags, findApplicationById });
+
+    await expect(findClient(cimdClientId)).rejects.toThrow(errors.InvalidClient);
+    expect(findApplicationById).toHaveBeenCalledWith(cimdClientId);
+  });
+
+  it('folds lookup errors of a registered client ID into invalid_client while CIMD is effectively enabled', async () => {
+    const findApplicationById = jest.fn().mockRejectedValue(new Error('connection reset'));
+    const { findClient, errors } = await loadClientAdapter({ findApplicationById });
+
+    await expect(findClient(registeredClientId)).rejects.toThrow(errors.InvalidClient);
   });
 });

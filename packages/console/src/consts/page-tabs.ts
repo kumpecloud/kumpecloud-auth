@@ -46,6 +46,7 @@ export enum TenantSettingsTabs {
   AMemberSync = 'amember-sync',
   Subscription = 'subscription',
   BillingHistory = 'billing-history',
+  License = 'license',
 }
 
 export enum EnterpriseSsoDetailsTabs {

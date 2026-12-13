@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The OpenAPI document helpers are kept together. */
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,7 +19,10 @@ const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slic
 const cloudOnlyTag = 'Cloud only';
 /** The tag name is used in the supplement document to indicate that the corresponding API operation is a dev feature. */
 export const devFeatureTag = 'Dev feature';
-/** The OpenAPI schema extension that hides a schema property when dev features are disabled. */
+/**
+ * The OpenAPI schema extension that hides a schema property or query parameter when dev features
+ * are disabled.
+ */
 export const devFeatureSchemaExtension = 'x-logto-dev-feature';
 
 const reservedTags = new Set([cloudOnlyTag, devFeatureTag]);
@@ -40,11 +44,8 @@ const tagMap = new Map([
   ['saml', 'SAML applications auth flow'],
   ['one-time-tokens', 'One-time tokens'],
   ['custom-profile-fields', 'Custom profile fields'],
+  ['cimd', 'CIMD'],
 ]);
-
-if (EnvSet.values.isDevFeaturesEnabled) {
-  // TagMap.set('foo-bar', 'Foo bar');
-}
 
 /**
  * Build a tag name from the given absolute path. The function will get the root component name
@@ -94,6 +95,10 @@ export const findSupplementFiles = async (
       result.push(path.join(directory, file));
     }
   }
+
+  // Supplements may annotate the same operation (e.g. a dev-feature variant overriding the public
+  // description); a deterministic order makes the later, more specific document win.
+  result.sort();
 
   return result;
 };
@@ -212,7 +217,7 @@ export const validateSwaggerDocument = (document: OpenAPIV3.Document) => {
     }
 
     for (const method of Object.values(OpenAPIV3.HttpMethods)) {
-      const operation = operations[method];
+      const operation: OpenAPIV3.PathItemObject[OpenAPIV3.HttpMethods] = operations[method];
 
       if (!operation) {
         continue;
@@ -260,8 +265,12 @@ export const validateSwaggerDocument = (document: OpenAPIV3.Document) => {
  * **CAUTION**: This function mutates the input document.
  *
  * Remove operations with `Dev feature` tag if Logto's `isDevFeaturesEnabled` flag is set to false.
- * It also prunes schema properties marked with `x-logto-dev-feature` when dev features are
- * disabled, and removes the internal marker when they are enabled.
+ *
+ * Dev-feature schema properties and query parameters are NOT pruned here: supplement documents
+ * run through this function before merging, and pruning `x-logto-dev-feature` markers at that
+ * point would strip them before they reach the base schema properties generated from the guards.
+ * The assembled document is pruned instead — see {@link removeDevFeatureSchemaProperties} and
+ * {@link removeDevFeatureParameters}.
  *
  */
 // eslint-disable-next-line complexity
@@ -270,21 +279,23 @@ export const removeUnnecessaryOperations = (
 ): DeepPartial<OpenAPIV3.Document> => {
   const { isDevFeaturesEnabled } = EnvSet.values;
 
-  removeDevFeatureSchemaProperties(document);
-
   if (isDevFeaturesEnabled || !document.paths) {
     return document;
   }
 
   for (const [path, pathItem] of Object.entries(document.paths)) {
+    if (!pathItem) {
+      continue;
+    }
+
     for (const method of Object.values(OpenAPIV3.HttpMethods)) {
-      if (pathItem?.[method]?.tags?.includes(devFeatureTag)) {
+      if (pathItem[method]?.tags?.includes(devFeatureTag)) {
         // eslint-disable-next-line @silverhand/fp/no-delete, @typescript-eslint/no-dynamic-delete -- intended
         delete pathItem[method];
       }
     }
 
-    if (Object.keys(pathItem ?? {}).length === 0) {
+    if (Object.keys(pathItem).length === 0) {
       // eslint-disable-next-line @silverhand/fp/no-delete, @typescript-eslint/no-dynamic-delete -- intended
       delete document.paths[path];
     }
@@ -294,6 +305,44 @@ export const removeUnnecessaryOperations = (
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => isObject(value);
+
+/**
+ * **CAUTION**: This function mutates the input value.
+ *
+ * Recursively prune query parameters marked with `x-logto-dev-feature`: when dev features are
+ * disabled, the parameters are removed; when enabled, only the internal marker is removed.
+ *
+ * Run this before {@link removeDevFeatureSchemaProperties}, which strips the marker from every
+ * record unconditionally.
+ */
+export const removeDevFeatureParameters = (value: unknown) => {
+  if (!isRecord(value)) {
+    return;
+  }
+
+  const { parameters } = value;
+
+  if (Array.isArray(parameters)) {
+    // eslint-disable-next-line @silverhand/fp/no-mutation -- Pruning the supplement document is intentionally in-place.
+    value.parameters = parameters.filter((parameter) => {
+      if (!isRecord(parameter) || !isRecord(parameter.schema)) {
+        return true;
+      }
+
+      const isDevFeature = parameter.schema[devFeatureSchemaExtension] === true;
+
+      if (isDevFeature && EnvSet.values.isDevFeaturesEnabled) {
+        Reflect.deleteProperty(parameter.schema, devFeatureSchemaExtension);
+      }
+
+      return EnvSet.values.isDevFeaturesEnabled || !isDevFeature;
+    });
+  }
+
+  for (const item of Object.values(value).flat()) {
+    removeDevFeatureParameters(item);
+  }
+};
 
 const removeRequiredProperty = (
   schema: Record<string, unknown>,
@@ -322,7 +371,9 @@ const removeDevFeatureSchemaProperty = (
   propertyName: string,
   propertySchema: unknown
 ) => {
-  if (!isRecord(propertySchema) || propertySchema[devFeatureSchemaExtension] !== true) {
+  const isMarked = isRecord(propertySchema) && propertySchema[devFeatureSchemaExtension] === true;
+
+  if (!isMarked) {
     return false;
   }
 
@@ -333,12 +384,25 @@ const removeDevFeatureSchemaProperty = (
     return true;
   }
 
-  Reflect.deleteProperty(propertySchema, devFeatureSchemaExtension);
+  if (isRecord(propertySchema)) {
+    Reflect.deleteProperty(propertySchema, devFeatureSchemaExtension);
+  }
 
   return false;
 };
 
-const removeDevFeatureSchemaProperties = (value: unknown) => {
+/**
+ * **CAUTION**: This function mutates the input value.
+ *
+ * Recursively prune dev-feature schema properties: when dev features are disabled, properties
+ * and array items (such as `oneOf` variants) marked with `x-logto-dev-feature` are removed
+ * (including the properties' `required` entries); when enabled, only the internal marker is
+ * removed.
+ *
+ * Run this on the assembled document — the base schema properties generated from the env-free
+ * zod guards carry no markers, so pruning supplements alone cannot remove them.
+ */
+export const removeDevFeatureSchemaProperties = (value: unknown) => {
   if (Array.isArray(value)) {
     for (const item of value) {
       removeDevFeatureSchemaProperties(item);
@@ -364,8 +428,16 @@ const removeDevFeatureSchemaProperties = (value: unknown) => {
 
   Reflect.deleteProperty(schema, devFeatureSchemaExtension);
 
-  for (const item of Object.values(schema)) {
-    removeDevFeatureSchemaProperties(item);
+  for (const [key, item] of Object.entries(schema)) {
+    // Marked array items, such as the `oneOf` variants of a request body, are removed as well.
+    if (Array.isArray(item) && !EnvSet.values.isDevFeaturesEnabled) {
+      // eslint-disable-next-line @silverhand/fp/no-mutation -- Pruning the document is intentionally in-place.
+      schema[key] = item.filter(
+        (element) => !isRecord(element) || element[devFeatureSchemaExtension] !== true
+      );
+    }
+
+    removeDevFeatureSchemaProperties(schema[key]);
   }
 };
 
@@ -408,3 +480,4 @@ export const isManagementApiRouter = ({ stack }: Router) =>
   stack
     .filter(({ path }) => !path.includes('.*'))
     .some(({ stack }) => stack.some((function_) => isKoaAuthMiddleware(function_)));
+/* eslint-enable max-lines */

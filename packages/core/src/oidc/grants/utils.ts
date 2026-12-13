@@ -2,15 +2,13 @@ import { buildOrganizationUrn } from '@logto/core-kit';
 import { cond } from '@silverhand/essentials';
 import { errors } from 'oidc-provider';
 import type { Provider, Account, KoaContextWithOIDC } from 'oidc-provider';
-import certificateThumbprint from 'oidc-provider/lib/helpers/certificate_thumbprint.js';
-import epochTime from 'oidc-provider/lib/helpers/epoch_time.js';
-import dpopValidate from 'oidc-provider/lib/helpers/validate_dpop.js';
-import instance from 'oidc-provider/lib/helpers/weak_cache.js';
 
 import { type EnvSet } from '#src/env-set/index.js';
+import { getAllUserEnabledMfaVerifications } from '#src/libraries/mfa.js';
 import type Queries from '#src/tenants/Queries.js';
 import assertThat from '#src/utils/assert-that.js';
 
+import { shouldTreatAsCimdClient } from '../cimd/index.js';
 import {
   getSharedResourceServerData,
   isOrganizationConsentedToApplication,
@@ -20,86 +18,88 @@ import {
 
 const { InvalidGrant, InvalidClient, AccessDenied } = errors;
 
-/**
- * Handle DPoP bound access tokens.
- */
-export const handleDPoP = async (
-  ctx: KoaContextWithOIDC,
-  token: InstanceType<Provider['AccessToken']> | InstanceType<Provider['ClientCredentials']>,
-  originalToken?: InstanceType<Provider['RefreshToken']>
-) => {
-  const { client } = ctx.oidc;
-  assertThat(client, new InvalidClient('client must be available'));
+/** Build the 403 denial the RFC 0001 organization access checks answer with. */
+const accessDenied = (message: string) => {
+  const error = new AccessDenied(message);
+  // eslint-disable-next-line @silverhand/fp/no-mutation -- oidc-provider errors take the HTTP status by assignment after construction
+  error.statusCode = 403;
+  return error;
+};
 
-  const dPoP = await dpopValidate(ctx);
-
-  if (dPoP) {
-    // @ts-expect-error -- code from oidc-provider
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-    const unique: unknown = await ReplayDetection.unique(
-      client.clientId,
-      dPoP.jti,
-      epochTime() + 300
-    );
-
-    assertThat(unique, new InvalidGrant('DPoP proof JWT Replay detected'));
-
-    // @ts-expect-error -- code from oidc-provider
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-    token.setThumbprint('jkt', dPoP.thumbprint);
-  } else if (client.dpopBoundAccessTokens) {
-    throw new InvalidGrant('DPoP proof JWT not provided');
-  }
-
-  if (originalToken?.jkt && (!dPoP || originalToken.jkt !== dPoP.thumbprint)) {
-    throw new InvalidGrant('failed jkt verification');
-  }
+type OrganizationAccessOptions = {
+  envSet: EnvSet;
+  queries: Queries;
+  account: Account;
+  isThirdParty?: boolean;
 };
 
 /**
- * Handle client certificate bound access tokens.
+ * Check whether the user has granted this organization to this client and return the resolved
+ * third-party classification.
+ *
+ * The CIMD test must come first: CIMD organization access is grant-scoped, not the
+ * application-keyed consent relation the registered third-party branch checks. CIMD clients are
+ * always third-party, so that branch returns `isThirdParty: true` as well.
  */
-export const handleClientCertificate = async (
+const checkOrganizationGrantedToClient = async (
   ctx: KoaContextWithOIDC,
-  token: InstanceType<Provider['AccessToken']> | InstanceType<Provider['ClientCredentials']>,
-  originalToken?: InstanceType<Provider['RefreshToken']>
-) => {
-  const { client, provider } = ctx.oidc;
-  assertThat(client, new InvalidClient('client must be available'));
+  clientId: string,
+  organizationId: string,
+  { envSet, queries, account, isThirdParty }: OrganizationAccessOptions
+): Promise<{ granted: boolean; isThirdParty: boolean }> => {
+  /**
+   * CIMD organization access is grant-scoped, keyed on the grant behind the current refresh
+   * token. Caller contract: organization tokens are only obtainable through the refresh grant —
+   * CIMD `grant_types` are pinned to authorization_code + refresh_token and the fork's token
+   * endpoint gates every grant type through `grantTypeAllowed`, so the client-credentials and
+   * token-exchange callers never reach here with a CIMD client — and the refresh grant asserts
+   * `grantId` before validating the grant, so the entity is always present. Fail closed if it
+   * ever is not: at an authorization boundary a broken contract must not be distinguishable
+   * from a plain denial.
+   */
+  if (shouldTreatAsCimdClient(envSet, clientId)) {
+    const grantId = ctx.oidc.entities.RefreshToken?.grantId;
 
-  const providerInstance = instance(provider);
-  const {
-    features: {
-      mTLS: { getCertificate },
-    },
-  } = providerInstance.configuration();
-
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-  if (client.tlsClientCertificateBoundAccessTokens || originalToken?.['x5t#S256']) {
-    const cert = getCertificate(ctx);
-
-    if (!cert) {
-      throw new InvalidGrant('mutual TLS client certificate not provided');
-    }
-    // @ts-expect-error -- code from oidc-provider
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-    token.setThumbprint('x5t', cert);
-
-    if (originalToken?.['x5t#S256'] && originalToken['x5t#S256'] !== certificateThumbprint(cert)) {
-      throw new InvalidGrant('failed x5t#S256 verification');
-    }
+    return {
+      granted:
+        grantId !== undefined &&
+        (await queries.cimd.grantOrganizations.exists(grantId, organizationId)),
+      isThirdParty: true,
+    };
   }
+
+  const resolvedIsThirdParty = isThirdParty ?? (await isThirdPartyApplication(queries, clientId));
+
+  // Registered third-party applications carry the cross-grant consent relation.
+  if (resolvedIsThirdParty) {
+    return {
+      granted: await isOrganizationConsentedToApplication(
+        queries,
+        clientId,
+        account.accountId,
+        organizationId
+      ),
+      isThirdParty: true,
+    };
+  }
+
+  // First-party applications are implicitly granted every organization the user belongs to.
+  return { granted: true, isThirdParty: false };
 };
 
 /**
- * Implement access check for RFC 0001
+ * Implement access check for RFC 0001.
+ *
+ * Returns `{ organizationId, isThirdParty }` when `organization_id` is requested (where both
+ * CIMD clients and registered third-party applications yield `isThirdParty: true`, and
+ * first-party applications yield `isThirdParty: false`), or `{}` when no `organization_id` is
+ * present.
  */
 export const checkOrganizationAccess = async (
   ctx: KoaContextWithOIDC,
-  queries: Queries,
-  account: Account,
-  isThirdParty?: boolean
-): Promise<{ organizationId?: string }> => {
+  options: OrganizationAccessOptions
+): Promise<{ organizationId?: string; isThirdParty?: boolean }> => {
+  const { queries, account } = options;
   const { client, params } = ctx.oidc;
 
   assertThat(params, new InvalidGrant('parameters must be available'));
@@ -107,50 +107,47 @@ export const checkOrganizationAccess = async (
 
   const organizationId = cond(Boolean(params.organization_id) && String(params.organization_id));
 
-  if (organizationId) {
-    // Check membership
-    if (
-      !(await queries.organizations.relations.users.exists({
-        organizationId,
-        userId: account.accountId,
-      }))
-    ) {
-      const error = new AccessDenied('user is not a member of the organization');
-      // eslint-disable-next-line @silverhand/fp/no-mutation
-      error.statusCode = 403;
-      throw error;
-    }
+  if (!organizationId) {
+    return {};
+  }
 
-    // Check if the organization is granted (third-party application only) by the user
-    if (
-      (isThirdParty ?? (await isThirdPartyApplication(queries, client.clientId))) &&
-      !(await isOrganizationConsentedToApplication(
-        queries,
-        client.clientId,
-        account.accountId,
-        organizationId
-      ))
-    ) {
-      const error = new AccessDenied('organization access is not granted to the application');
-      // eslint-disable-next-line @silverhand/fp/no-mutation
-      error.statusCode = 403;
-      throw error;
-    }
-
-    // Check if the organization requires MFA and the user has MFA enabled
-    const { isMfaRequired, hasMfaConfigured } = await queries.organizations.getMfaStatus(
+  // Check membership
+  if (
+    !(await queries.organizations.relations.users.exists({
       organizationId,
-      account.accountId
-    );
-    if (isMfaRequired && !hasMfaConfigured) {
-      const error = new AccessDenied('organization requires MFA but user has no MFA configured');
-      // eslint-disable-next-line @silverhand/fp/no-mutation
-      error.statusCode = 403;
-      throw error;
+      userId: account.accountId,
+    }))
+  ) {
+    throw accessDenied('user is not a member of the organization');
+  }
+
+  // Check if the organization is granted to the client by the user
+  const { granted, isThirdParty } = await checkOrganizationGrantedToClient(
+    ctx,
+    client.clientId,
+    organizationId,
+    options
+  );
+  if (!granted) {
+    throw accessDenied('organization access is not granted to the application');
+  }
+
+  // Check if the organization requires MFA and the user has MFA configured. "Configured" follows
+  // sign-in: any factor enabled in the sign-in experience counts, including the implicit email
+  // and phone factors of the user's primary email and phone.
+  const { isMfaRequired } = await queries.organizations.findById(organizationId);
+  if (isMfaRequired) {
+    const [{ mfa }, user] = await Promise.all([
+      queries.signInExperiences.findDefaultSignInExperience(),
+      queries.users.findUserById(account.accountId),
+    ]);
+
+    if (getAllUserEnabledMfaVerifications(mfa, user).length === 0) {
+      throw accessDenied('organization requires MFA but user has no MFA configured');
     }
   }
 
-  return { organizationId };
+  return { organizationId, isThirdParty };
 };
 
 /**

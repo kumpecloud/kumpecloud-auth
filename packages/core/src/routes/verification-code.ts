@@ -1,13 +1,14 @@
 import { TemplateType } from '@logto/connector-kit';
 import {
+  ManagementApiScope,
   requestVerificationCodePayloadGuard,
   SentinelActivityAction,
   verifyVerificationCodePayloadGuard,
 } from '@logto/schemas';
 
-import { EnvSet } from '#src/env-set/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
-import { MessageRateGuard, withMessageRateGuard } from '#src/sentinel/message-rate-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
+import { buildMessageRateGuard, withMessageRateGuard } from '#src/sentinel/message-rate-guard.js';
 
 import type { ManagementApiRouter, RouterInitArgs } from './types.js';
 
@@ -22,6 +23,7 @@ export default function verificationCodeRoutes<T extends ManagementApiRouter>(
 
   router.post(
     '/verification-codes',
+    koaManagementApiPermission(ManagementApiScope.CreateVerificationCodes),
     koaGuard({
       body: requestVerificationCodePayloadGuard,
       status: [204, 400, 429, 501],
@@ -35,13 +37,11 @@ export default function verificationCodeRoutes<T extends ManagementApiRouter>(
         return sendPasscode(code, { ip: ctx.request.ip });
       };
 
-      await (EnvSet.values.isDevFeaturesEnabled
-        ? withMessageRateGuard(
-            new MessageRateGuard(queries.sentinelActivities),
-            { action: SentinelActivityAction.VerificationCodeSend, recipient },
-            send
-          )
-        : send());
+      await withMessageRateGuard(
+        await buildMessageRateGuard(queries),
+        { action: SentinelActivityAction.VerificationCodeSend, recipient },
+        send
+      );
 
       ctx.status = 204;
 
@@ -51,6 +51,7 @@ export default function verificationCodeRoutes<T extends ManagementApiRouter>(
 
   router.post(
     '/verification-codes/verify',
+    koaManagementApiPermission(ManagementApiScope.UpdateVerificationCodes),
     koaGuard({
       body: verifyVerificationCodePayloadGuard,
       status: [204, 400],

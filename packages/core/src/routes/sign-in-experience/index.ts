@@ -3,15 +3,19 @@ import { DemoConnector } from '@logto/connector-kit';
 import { PasswordPolicyChecker } from '@logto/core-kit';
 import {
   ConnectorType,
+  CrossOriginOpenerPolicy,
+  ManagementApiScope,
+  PredefinedScope,
   SignInExperiences,
   MfaPolicy,
   ProductEvent,
   type SignInExperience,
   ForgotPasswordMethod,
+  mfaGuard,
   passwordExpirationPolicyGuard,
   verificationCodePolicyGuard,
 } from '@logto/schemas';
-import { conditional, type Optional, tryThat } from '@silverhand/essentials';
+import { conditional, type Nullable, type Optional, tryThat } from '@silverhand/essentials';
 import { literal, object, string, z } from 'zod';
 
 import { EnvSet } from '#src/env-set/index.js';
@@ -24,6 +28,10 @@ import {
 } from '#src/libraries/sign-in-experience/index.js';
 import { validateMfa } from '#src/libraries/sign-in-experience/mfa.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission, {
+  assertHasScope,
+} from '#src/middleware/koa-management-api-permission.js';
+import { isScopedManagementApiRequest } from '#src/middleware/management-api-schema.js';
 
 import RequestError from '../../errors/RequestError/index.js';
 import assertThat from '../../utils/assert-that.js';
@@ -43,13 +51,68 @@ const isNonSkippableMfaPromptPolicy = (policy: MfaPolicy) =>
     policy
   );
 
-const signInExperienceResponseGuard = SignInExperiences.guard;
-const signInExperienceCreateGuard = SignInExperiences.createGuard;
+const isHttpUrl = (value: string) => {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+const scopedHttpUrlFields = [
+  'termsOfUseUrl',
+  'privacyPolicyUrl',
+  'supportWebsiteUrl',
+  'unknownSessionRedirectUrl',
+] as const;
+
+const scopedBrandingUrlFields = ['logoUrl', 'darkLogoUrl', 'favicon', 'darkFavicon'] as const;
+
+/**
+ * Restricts URL fields on `PATCH /sign-in-exp` to `http:` / `https:` for scoped Management API
+ * requests so `update:sign_in_experience` cannot store `javascript:` or other non-HTTP(S) schemes
+ * without breaking legacy `all` callers (e.g. Console deep links, `mailto:`, or `data:` logos).
+ */
+const assertScopedHttpUrls = (body: {
+  termsOfUseUrl?: Nullable<string>;
+  privacyPolicyUrl?: Nullable<string>;
+  supportWebsiteUrl?: Nullable<string>;
+  unknownSessionRedirectUrl?: Nullable<string>;
+  branding?: Partial<SignInExperience['branding']>;
+}) => {
+  const entries: ReadonlyArray<readonly [readonly string[], Optional<Nullable<string>>]> = [
+    ...scopedHttpUrlFields.map((field) => [[field], body[field]] as const),
+    ...scopedBrandingUrlFields.map(
+      (field) => [['branding', field], body.branding?.[field]] as const
+    ),
+  ];
+
+  const issues: z.ZodIssue[] = entries
+    .filter(([, value]) => typeof value === 'string' && value.length > 0 && !isHttpUrl(value))
+    .map(([path]) => ({
+      code: z.ZodIssueCode.custom,
+      path: [...path],
+      message: 'URL must use http or https scheme.',
+    }));
+
+  if (issues.length > 0) {
+    throw new RequestError({ code: 'guard.invalid_input', type: 'body' }, new z.ZodError(issues));
+  }
+};
+
+// Normalize deprecated UserControlled to PromptAtSignInAndSignUp while keeping OpenAPI enum generation intact.
+const mfaPatchGuard = mfaGuard.extend({
+  policy: z.preprocess(
+    (value) => (value === MfaPolicy.UserControlled ? MfaPolicy.PromptAtSignInAndSignUp : value),
+    z.nativeEnum(MfaPolicy)
+  ),
+});
 
 export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
   ...args: RouterInitArgs<T>
 ) {
-  const [router, { id: tenantId, queries, libraries, connectors }] = args;
+  const [router, { id: tenantId, queries, libraries, connectors, subscription }] = args;
   const { findDefaultSignInExperience, updateDefaultSignInExperience } = queries.signInExperiences;
   const { deleteConnectorById } = queries.connectors;
   const { findUserById } = queries.users;
@@ -66,8 +129,9 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
    */
   router.get(
     '/sign-in-exp',
+    koaManagementApiPermission(ManagementApiScope.ReadSignInExperience),
     koaGuard({
-      response: signInExperienceResponseGuard,
+      response: SignInExperiences.guard,
       status: [200, 404],
     }),
     async (ctx, next) => {
@@ -79,9 +143,10 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
 
   router.patch(
     '/sign-in-exp',
+    koaManagementApiPermission(ManagementApiScope.UpdateSignInExperience),
     koaGuard({
       query: z.object({ removeUnusedDemoSocialConnector: z.string().optional() }),
-      body: signInExperienceCreateGuard
+      body: SignInExperiences.createGuard
         .omit({
           id: true,
           termsOfUseUrl: true,
@@ -89,6 +154,7 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
           supportEmail: true,
           supportWebsiteUrl: true,
           unknownSessionRedirectUrl: true,
+          mfa: true,
           passwordExpiration: true,
           verificationCodePolicy: true,
         })
@@ -99,12 +165,13 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
             supportEmail: string().email().optional().nullable().or(literal('')),
             supportWebsiteUrl: string().url().optional().nullable().or(literal('')),
             unknownSessionRedirectUrl: string().url().optional().nullable().or(literal('')),
+            mfa: mfaPatchGuard,
             passwordExpiration: passwordExpirationPolicyGuard,
             verificationCodePolicy: verificationCodePolicyGuard,
           })
         )
         .partial(),
-      response: signInExperienceResponseGuard,
+      response: SignInExperiences.guard,
       status: [200, 400, 404, 422, 403, 409],
     }),
     // eslint-disable-next-line complexity
@@ -120,6 +187,14 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
           ...rest
         },
       } = ctx.guard;
+
+      if (removeUnusedDemoSocialConnector) {
+        assertHasScope(ctx.auth, PredefinedScope.All);
+      }
+
+      if (isScopedManagementApiRequest(ctx)) {
+        assertScopedHttpUrls(rest);
+      }
       const {
         languageInfo,
         signUp,
@@ -133,11 +208,15 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
         passkeySignIn,
         passwordExpiration,
         verificationCodePolicy,
+        crossOriginOpenerPolicy,
       } = rest;
 
       const normalizedSignUpProfileFields = await normalizeProfileFields(signUpProfileFields);
       const normalizedCustomUiCsp = conditional(customUiCsp && normalizeCustomUiCsp(customUiCsp));
       const hasCustomUiCsp = hasCustomUiCspSources(normalizedCustomUiCsp);
+      const hasCrossOriginOpenerPolicy =
+        crossOriginOpenerPolicy !== undefined &&
+        crossOriginOpenerPolicy !== CrossOriginOpenerPolicy.UnsafeNone;
 
       if (languageInfo) {
         await validateLanguageInfo(languageInfo);
@@ -348,7 +427,49 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
         );
       }
 
-      if (hideLogtoBranding === true || hasCustomUiCsp) {
+      const requiresBringYourUi =
+        hideLogtoBranding === true || hasCustomUiCsp || hasCrossOriginOpenerPolicy;
+
+      /**
+       * On Cloud, hiding the Logto branding, the Custom UI CSP and the Cross-Origin-Opener-Policy
+       * are gated by the tenant subscription through the `bringYourUiEnabled` quota guard below.
+       * On a self-hosted deployment that guard is a no-op, so each feature is gated by its own
+       * entitlement in the installed license instead: hiding the branding by `hideLogtoBranding`,
+       * and the Custom UI CSP and Cross-Origin-Opener-Policy by `bringYourUi`, which they are part
+       * of. Without a license, none is available, as in plain OSS.
+       */
+      if (!EnvSet.values.isCloud && requiresBringYourUi) {
+        const { quota: licenseQuota } = await subscription.getSelfHostedSubscription();
+
+        if (hideLogtoBranding) {
+          assertThat(
+            licenseQuota.hideLogtoBranding,
+            new RequestError({
+              code: 'request.invalid_input',
+              details: 'Hide Logto branding is not supported in this environment',
+            })
+          );
+        }
+        if (hasCustomUiCsp) {
+          assertThat(
+            licenseQuota.bringYourUi,
+            new RequestError({
+              code: 'request.invalid_input',
+              details: 'Custom UI CSP configuration is not available',
+            })
+          );
+        }
+        if (hasCrossOriginOpenerPolicy) {
+          assertThat(
+            licenseQuota.bringYourUi,
+            new RequestError({
+              code: 'request.invalid_input',
+              details: 'Cross-Origin-Opener-Policy configuration is not available',
+            })
+          );
+        }
+      }
+      if (requiresBringYourUi) {
         await quota.guardTenantUsageByKey('bringYourUiEnabled');
       }
       if (passkeySignIn?.enabled) {
@@ -404,6 +525,7 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
 
   router.post(
     '/sign-in-exp/default/check-password',
+    koaManagementApiPermission(ManagementApiScope.ReadSignInExperience),
     koaGuard({
       body: z.object({ password: z.string(), userId: z.string().optional() }),
       response: z.object({ result: z.literal(true) }).or(
@@ -414,10 +536,13 @@ export default function signInExperiencesRoutes<T extends ManagementApiRouter>(
           ),
         })
       ),
-      status: [200, 400],
+      status: [200, 400, 403],
     }),
     async (ctx, next) => {
       const { password, userId } = ctx.guard.body;
+      if (userId) {
+        assertHasScope(ctx.auth, ManagementApiScope.ReadUsers);
+      }
       const [signInExperience, user] = await Promise.all([
         findDefaultSignInExperience(),
         userId && findUserById(userId),

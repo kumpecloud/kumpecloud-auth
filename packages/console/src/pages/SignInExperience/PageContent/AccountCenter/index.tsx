@@ -5,7 +5,6 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import FormCard from '@/components/FormCard';
 import PageMeta from '@/components/PageMeta';
-import { isDevFeaturesEnabled } from '@/consts/env';
 import CodeEditor from '@/ds-components/CodeEditor';
 import FormField from '@/ds-components/FormField';
 import InlineNotification from '@/ds-components/InlineNotification';
@@ -23,6 +22,7 @@ import SignInExperienceTabWrapper from '../components/SignInExperienceTabWrapper
 import AccountCenterField from './AccountCenterField';
 import DeleteAccountUrlField from './DeleteAccountUrlField';
 import IntegratePrebuiltUi from './IntegratePrebuiltUi';
+import RecentAuthenticationFormCard from './RecentAuthenticationFormCard';
 import SecretVaultSection from './SecretVaultSection';
 import WebauthnRelatedOriginsField from './WebauthnRelatedOriginsField';
 import { accountCenterSections } from './constants';
@@ -35,6 +35,8 @@ type Props = {
 
 function AccountCenter({ isActive, data }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
+  const securityVerificationDescriptionKey =
+    'sign_in_exp.account_center.sections.account_security.security_verification.description_step_up';
   const {
     watch,
     setValue,
@@ -69,7 +71,7 @@ function AccountCenter({ isActive, data }: Props) {
 
   // When passkey sign-in is enabled, passkey can serve as a verification method, so the
   // "no MFA factor configured" warning on the MFA field is no longer relevant.
-  const isPasskeySignInEnabled = isDevFeaturesEnabled && Boolean(data.passkeySignIn.enabled);
+  const isPasskeySignInEnabled = Boolean(data.passkeySignIn.enabled);
 
   const handleGravatarToggle = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -180,9 +182,7 @@ function AccountCenter({ isActive, data }: Props) {
                       ),
                     }}
                   >
-                    {t(
-                      'sign_in_exp.account_center.sections.account_security.security_verification.description'
-                    )}
+                    {t(securityVerificationDescriptionKey)}
                   </Trans>
                 </InlineNotification>
               </FormField>
@@ -227,6 +227,7 @@ function AccountCenter({ isActive, data }: Props) {
           </div>
         </FormCard>
       ))}
+      <RecentAuthenticationFormCard isAccountApiEnabled={isAccountApiEnabled} />
       <SecretVaultSection isAccountApiEnabled={isAccountApiEnabled} />
       <FormCard
         title="sign_in_exp.account_center.custom_css.title"

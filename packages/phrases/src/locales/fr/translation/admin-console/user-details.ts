@@ -75,8 +75,15 @@ const user_details = {
   },
   mfa: {
     field_name: 'Authentification à deux facteurs',
+    require_mfa: 'Exiger la configuration de la MFA',
+    require_mfa_description:
+      'Cet utilisateur doit configurer au moins un facteur MFA avant de pouvoir terminer la connexion. Il ne peut pas ignorer la configuration.',
     field_description: "Cet utilisateur a activé des facteurs d'authentification à 2 étapes.",
     name_column: 'Authentification à deux facteurs',
+    implicit_factor_tip:
+      "Cet utilisateur a une adresse e-mail ou un numéro de téléphone vérifié, qui compte donc pour la vérification en 2 étapes sans avoir été configuré. Pour ne compter que les utilisateurs qui l'ont configurée, modifiez « Vérification en 2 étapes par e-mail/SMS » sur la page d'authentification multifacteur.",
+    not_counted_factor_tip:
+      "Ce facteur ne compte pas pour la vérification en 2 étapes, car l'utilisateur n'a pas d'adresse e-mail ou de numéro de téléphone principal correspondant, ou le facteur est désactivé sur la page d'authentification multifacteur. Vous pouvez le supprimer.",
     field_description_empty:
       "Cet utilisateur n'a pas activé les facteurs d'authentification à deux étapes.",
     deletion_confirmation:
@@ -99,6 +106,11 @@ const user_details = {
     'Êtes-vous sûr de vouloir réactiver cet utilisateur ? Cela permettra toute tentative de connexion pour cet utilisateur.',
   reactivate_action: 'Réactiver',
   user_reactivated: "L'utilisateur a été réactivé.",
+  unlock_user: "Déverrouiller l'utilisateur",
+  unlock_user_reminder:
+    "Voulez-vous vraiment déverrouiller cet utilisateur ? Cela effacera tous les verrouillages causés par des tentatives de connexion et de vérification de sécurité échouées. Ne déverrouillez manuellement que si vous avez confirmé l'identité de l'utilisateur et vérifié qu'aucune tentative d'accès non autorisée n'a eu lieu.",
+  unlock_action: 'Déverrouiller',
+  user_unlocked: "L'utilisateur a été déverrouillé.",
   roles: {
     name_column: 'Rôle utilisateur',
     description_column: 'Description',
@@ -187,7 +199,7 @@ const user_details = {
     access_created_at_column: 'Accès créé le',
     revoke_access_title: "Révoquer l'accès ?",
     revoke_access_description:
-      "Cette action révoquera l'accès de l'application au compte de cet utilisateur sur tous les appareils. L'utilisateur devra la réautoriser pour rétablir l'accès.",
+      "Cette action révoquera l'accès de l'application au compte de cet utilisateur sur tous les appareils. L'utilisateur devra la réautoriser pour rétablir l'accès. Les jetons d'accès déjà émis peuvent rester valides jusqu'à leur expiration.",
   },
   connections: {
     title: 'Connexion',

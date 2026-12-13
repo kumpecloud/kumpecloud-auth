@@ -16,10 +16,34 @@ import {
   hasVisibleMfaSection,
   hasVisibleProfilePage,
   hasVisibleSecuritySection,
+  hasVisibleSessionsPage,
   hasVisibleSocialSection,
 } from './security-page';
 
 describe('security-page utils', () => {
+  it('places trusted-device-only access on Security without exposing Sessions', () => {
+    const settings = {
+      enabled: true,
+      deleteAccountUrl: null,
+      fields: {
+        session: AccountCenterControlValue.Off,
+        trustedDevice: AccountCenterControlValue.ReadOnly,
+      },
+    };
+
+    expect(hasVisibleSessionsPage(settings)).toBe(false);
+    expect(hasVisibleSecuritySection(settings)).toBe(true);
+    expect(
+      hasVisibleSessionsPage({
+        ...settings,
+        fields: {
+          session: AccountCenterControlValue.Edit,
+          trustedDevice: AccountCenterControlValue.Off,
+        },
+      })
+    ).toBe(true);
+  });
+
   it('hasVisibleSecuritySection returns false when account center is disabled', () => {
     expect(
       hasVisibleSecuritySection({
@@ -77,7 +101,7 @@ describe('security-page utils', () => {
               logoDark: '',
             },
           ],
-          mfa: { factors: [], policy: MfaPolicy.UserControlled },
+          mfa: { factors: [], policy: MfaPolicy.PromptAtSignInAndSignUp },
         }
       )
     ).toBe(true);
@@ -114,7 +138,7 @@ describe('security-page utils', () => {
             logoDark: '',
           },
         ],
-        mfa: { factors: [], policy: MfaPolicy.UserControlled },
+        mfa: { factors: [], policy: MfaPolicy.PromptAtSignInAndSignUp },
       })
     ).toBe(false);
   });
@@ -123,29 +147,29 @@ describe('security-page utils', () => {
     expect(
       hasVisibleMfaSection(AccountCenterControlValue.Edit, {
         socialConnectors: [],
-        mfa: { factors: [MfaFactor.TOTP], policy: MfaPolicy.UserControlled },
+        mfa: { factors: [MfaFactor.TOTP], policy: MfaPolicy.PromptAtSignInAndSignUp },
       })
     ).toBe(true);
   });
 
-  it('hasVisibleMfaSection ignores passkey sign-in when dev features are disabled', () => {
+  it('hasVisibleMfaSection returns false when only passkey sign-in is enabled without MFA factors', () => {
     expect(
       hasVisibleMfaSection(AccountCenterControlValue.Edit, {
         socialConnectors: [],
-        mfa: { factors: [], policy: MfaPolicy.UserControlled },
+        mfa: { factors: [], policy: MfaPolicy.PromptAtSignInAndSignUp },
         passkeySignIn: { enabled: true },
       })
     ).toBe(false);
   });
 
-  it('isPasskeySignInEnabled returns false when dev features are disabled', () => {
+  it('isPasskeySignInEnabled returns true when passkey sign-in is enabled', () => {
     expect(
       isPasskeySignInEnabled({
         socialConnectors: [],
-        mfa: { factors: [], policy: MfaPolicy.UserControlled },
+        mfa: { factors: [], policy: MfaPolicy.PromptAtSignInAndSignUp },
         passkeySignIn: { enabled: true },
       })
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('isEditableField returns true only for edit control', () => {

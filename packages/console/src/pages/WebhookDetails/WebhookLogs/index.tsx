@@ -1,5 +1,7 @@
-import { hookEvents, type Log } from '@logto/schemas';
+import { type LogResponse } from '@logto/schemas';
 import { conditional } from '@silverhand/essentials';
+import { useState } from 'react';
+import { toast } from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { useOutletContext } from 'react-router-dom';
 import useSWR from 'swr';
@@ -8,9 +10,11 @@ import { z } from 'zod';
 import EventSelector from '@/components/AuditLogTable/components/EventSelector';
 import EmptyDataPlaceholder from '@/components/EmptyDataPlaceholder';
 import { defaultPageSize } from '@/consts';
+import { availableHookEvents } from '@/consts/webhooks';
+import Button from '@/ds-components/Button';
 import Table from '@/ds-components/Table';
 import Tag from '@/ds-components/Tag';
-import { type RequestError } from '@/hooks/use-api';
+import useApi, { type RequestError } from '@/hooks/use-api';
 import useSearchParametersWatcher from '@/hooks/use-search-parameters-watcher';
 import useTenantPathname from '@/hooks/use-tenant-pathname';
 import { buildUrl } from '@/utils/url';
@@ -20,7 +24,7 @@ import { buildHookEventLogKey, getHookEventKey } from '../utils';
 
 import styles from './index.module.scss';
 
-const hookLogEventOptions = hookEvents.map((event) => ({
+const hookLogEventOptions = availableHookEvents.map((event) => ({
   title: event,
   value: buildHookEventLogKey(event),
 }));
@@ -29,8 +33,10 @@ function WebhookLogs() {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
   const { navigate } = useTenantPathname();
   const {
-    hook: { id },
+    hook: { id, enabled },
   } = useOutletContext<WebhookDetailsOutletContext>();
+  const api = useApi();
+  const [redeliveringLogId, setRedeliveringLogId] = useState<string>();
 
   const pageSize = defaultPageSize;
   const [{ page, event }, updateSearchParameters] = useSearchParametersWatcher({
@@ -45,9 +51,23 @@ function WebhookLogs() {
     ...conditional(event && { logKey: event }),
   });
 
-  const { data, error, mutate } = useSWR<[Log[], number], RequestError>(url);
+  const { data, error, mutate } = useSWR<[LogResponse[], number], RequestError>(url);
   const isLoading = !data && !error;
   const [logs, totalCount] = data ?? [];
+
+  const redeliver = async (logId: string) => {
+    setRedeliveringLogId(logId);
+
+    try {
+      await api.post(`api/hooks/${id}/recent-logs/${logId}/redeliver`);
+      toast.success(t('webhook_details.logs.redelivery_queued'));
+      void mutate();
+    } catch {
+      // Error toast is already handled by `useApi`'s `beforeError` hook.
+    } finally {
+      setRedeliveringLogId(undefined);
+    }
+  };
 
   return (
     <Table
@@ -73,10 +93,21 @@ function WebhookLogs() {
       }
       columns={[
         {
-          title: 'Status',
+          title: t('webhook_details.logs.status'),
           dataIndex: 'status',
           colSpan: 5,
           render: ({ payload }) => {
+            // Show pending deliveries as queued (before first attempt) or retrying instead of failed
+            if (payload.nextAttemptAt !== undefined) {
+              return (
+                <Tag type="state" status="alert">
+                  {payload.attempts === 0
+                    ? t('webhook_details.logs.queued')
+                    : t('webhook_details.logs.retrying')}
+                </Tag>
+              );
+            }
+
             const result = z
               .object({ response: z.object({ statusCode: z.number().optional() }) })
               .optional()
@@ -85,7 +116,7 @@ function WebhookLogs() {
             const isError = !statusCode || statusCode >= 400;
             return (
               <Tag type="result" status={isError ? 'error' : 'success'}>
-                {statusCode ?? 'Request error'}
+                {statusCode ?? t('webhook_details.logs.request_error')}
               </Tag>
             );
           },
@@ -101,6 +132,40 @@ function WebhookLogs() {
           dataIndex: 'time',
           colSpan: 5,
           render: ({ createdAt }) => new Date(createdAt).toLocaleString(),
+        },
+        {
+          title: t('webhook_details.logs.attempts'),
+          dataIndex: 'attempts',
+          colSpan: 2,
+          render: ({ payload }: LogResponse) => payload.attempts ?? '-',
+        },
+        {
+          title: null,
+          dataIndex: 'actions',
+          colSpan: 3,
+          render: ({ id: logId, payload }: LogResponse) =>
+            enabled &&
+            payload.result === 'Error' &&
+            payload.nextAttemptAt === undefined && (
+              // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- Stop clicks on loading/disabled buttons (pointer-events: none) from bubbling to the row handler.
+              <div
+                className={styles.redeliverAction}
+                onClick={(event) => {
+                  event.stopPropagation();
+                }}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  title="webhook_details.logs.redeliver"
+                  isLoading={redeliveringLogId === logId}
+                  disabled={redeliveringLogId !== undefined}
+                  onClick={() => {
+                    void redeliver(logId);
+                  }}
+                />
+              </div>
+            ),
         },
       ]}
       placeholder={<EmptyDataPlaceholder />}

@@ -1,7 +1,5 @@
 import type { AdminConsoleKey } from '@logto/phrases';
 
-import { isDevFeaturesEnabled } from '@/consts/env';
-
 import type { AccountCenterFieldKey } from '../../types';
 
 export type AccountCenterFieldItem = {
@@ -49,9 +47,7 @@ export const accountCenterSections: AccountCenterFieldSection[] = [
             key: 'mfa',
             title: 'sign_in_exp.account_center.fields.mfa',
           },
-          ...(isDevFeaturesEnabled
-            ? ([{ key: 'passkey', title: 'sign_in_exp.account_center.fields.passkey' }] as const)
-            : []),
+          { key: 'passkey', title: 'sign_in_exp.account_center.fields.passkey' },
         ],
       },
       {
@@ -62,6 +58,22 @@ export const accountCenterSections: AccountCenterFieldSection[] = [
           {
             key: 'session',
             title: 'sign_in_exp.account_center.fields.sessions',
+          },
+          {
+            key: 'trustedDevice',
+            title: 'sign_in_exp.account_center.fields.trusted_devices',
+          },
+        ],
+      },
+      {
+        key: 'developerSettings',
+        title:
+          'sign_in_exp.account_center.sections.account_security.groups.developer_settings.title',
+        items: [
+          {
+            key: 'personalAccessToken',
+            title: 'sign_in_exp.account_center.fields.personal_access_tokens',
+            description: 'sign_in_exp.account_center.fields.personal_access_tokens_description',
           },
         ],
       },

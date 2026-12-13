@@ -30,8 +30,10 @@ const {
   hasUserWithIdentity,
   hasUserWithPhone,
   updateUserById,
+  updateUserTotpMfaVerificationLastUsed,
   deleteUserById,
   deleteUserIdentity,
+  countUsers,
 } = createUserQueries(pool);
 
 describe('user query', () => {
@@ -66,7 +68,7 @@ describe('user query', () => {
     const expectSql = sql`
       select ${sql.join(Object.values(fields), sql`,`)}
       from ${table}
-      where lower(${fields.username})=lower($1)
+      where ${fields.usernameLower}=lower($1)
     `;
 
     mockQuery.mockImplementationOnce(async (sql, values) => {
@@ -83,7 +85,7 @@ describe('user query', () => {
     const expectSql = sql`
       select ${sql.join(Object.values(fields), sql`,`)}
       from ${table}
-      where lower(${fields.primaryEmail})=lower($1)
+      where ${fields.primaryEmailLower}=lower($1)
     `;
 
     mockQuery.mockImplementationOnce(async (sql, values) => {
@@ -114,17 +116,17 @@ describe('user query', () => {
   });
 
   it('findUserByIdentity', async () => {
-    const target = 'github';
+    const target = String.raw`a'b"c\d`;
 
     const expectSql = sql`
       select ${sql.join(Object.values(fields), sql`,`)}
       from ${table}
-      where ${fields.identities}::json#>>'{${sql.identifier([target])},userId}' = $1
+      where ${fields.identities}::json#>>array[$1, 'userId'] = $2
     `;
 
     mockQuery.mockImplementationOnce(async (sql, values) => {
       expectSqlAssert(sql, expectSql.sql);
-      expect(values).toEqual([mockUser.id]);
+      expect(values).toEqual([target, mockUser.id]);
 
       return createMockQueryResult([databaseValue]);
     });
@@ -229,7 +231,7 @@ describe('user query', () => {
       SELECT EXISTS(
         select ${fields.id}
         from ${table}
-        where lower(${fields.username})=lower($1)
+        where ${fields.usernameLower}=lower($1)
       )
     `;
 
@@ -267,7 +269,7 @@ describe('user query', () => {
       SELECT EXISTS(
         select ${fields.primaryEmail}
         from ${table}
-        where lower(${fields.primaryEmail})=lower($1)
+        where ${fields.primaryEmailLower}=lower($1)
       )
     `;
 
@@ -301,19 +303,19 @@ describe('user query', () => {
   });
 
   it('hasUserWithIdentity', async () => {
-    const target = 'github';
+    const target = String.raw`a'b"c\d`;
 
     const expectSql = sql`
       SELECT EXISTS(
         select ${fields.id}
         from ${table}
-        where ${fields.identities}::json#>>'{${sql.identifier([target])},userId}' = $1
+        where ${fields.identities}::json#>>array[$1, 'userId'] = $2
       )
     `;
 
     mockQuery.mockImplementationOnce(async (sql, values) => {
       expectSqlAssert(sql, expectSql.sql);
-      expect(values).toEqual([mockUser.id]);
+      expect(values).toEqual([target, mockUser.id]);
 
       return createMockQueryResult([{ exists: true }]);
     });
@@ -339,6 +341,66 @@ describe('user query', () => {
     });
 
     await expect(updateUserById(id, { username })).resolves.toEqual(databaseValue);
+  });
+
+  it('updateUserTotpMfaVerificationLastUsed', async () => {
+    const id = 'foo';
+    const mfaVerificationId = 'totp-id';
+    const usedTimeStep = 100;
+    const lastUsedAt = '2024-01-01T00:00:00.000Z';
+    const expectSql = sql`
+      update ${table}
+      set ${fields.mfaVerifications} = (
+        select jsonb_agg(
+          case
+            when item->>'id' = $1 and item->>'type' = $2
+              then item || jsonb_build_object(
+                'lastUsedAt', $3::text,
+                'lastUsedTimeStep', $4::integer
+              )
+            else item
+          end
+          order by ordinal
+        )
+        from jsonb_array_elements(${fields.mfaVerifications}::jsonb) with ordinality as mfa(item, ordinal)
+      )
+      where ${fields.id} = $5
+        and exists (
+          select 1
+          from jsonb_array_elements(${fields.mfaVerifications}::jsonb) as mfa(item)
+          where item->>'id' = $6
+            and item->>'type' = $7
+            and (
+              not (item ? 'lastUsedTimeStep')
+              or case
+                when jsonb_typeof(item->'lastUsedTimeStep') = 'number'
+                  then (item->>'lastUsedTimeStep')::integer < $8::integer
+                else false
+              end
+            )
+        )
+      returning *
+    `;
+
+    mockQuery.mockImplementationOnce(async (sql, values) => {
+      expectSqlAssert(sql, expectSql.sql);
+      expect(values).toEqual([
+        mfaVerificationId,
+        MfaFactor.TOTP,
+        lastUsedAt,
+        usedTimeStep,
+        id,
+        mfaVerificationId,
+        MfaFactor.TOTP,
+        usedTimeStep,
+      ]);
+
+      return createMockQueryResult([databaseValue]);
+    });
+
+    await expect(
+      updateUserTotpMfaVerificationLastUsed(id, mfaVerificationId, usedTimeStep, lastUsedAt)
+    ).resolves.toEqual(databaseValue);
   });
 
   it('deleteUserById', async () => {
@@ -404,5 +466,23 @@ describe('user query', () => {
     });
 
     await expect(deleteUserIdentity(userId, target)).resolves.toEqual(finalDbvalue);
+  });
+
+  it('countUsers with custom data conditions', async () => {
+    const customData = ['{"qq":114514}', '{"qq":9007199254740993}'];
+    const expectSql = sql`
+      select count(*)
+      from ${table}
+      where (${fields.customData} @> $1::jsonb or ${fields.customData} @> $2::jsonb)
+    `;
+
+    mockQuery.mockImplementationOnce(async (sql, values) => {
+      expectSqlAssert(sql, expectSql.sql);
+      expect(values).toEqual(customData);
+
+      return createMockQueryResult([{ count: 1 }]);
+    });
+
+    await expect(countUsers({ customData })).resolves.toEqual({ count: 1 });
   });
 });

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 ###### [STAGE] Build ######
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /etc/logto
 ENV CI=true
 
@@ -9,7 +9,7 @@ ENV CI=true
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 ### Install toolchain ###
-RUN npm add --location=global pnpm@^10.0.0
+RUN npm add --location=global pnpm@^12.0.0
 # https://github.com/nodejs/docker-node/blob/main/docs/BestPractices.md#node-gyp-alpine
 RUN apk add --no-cache python3 make g++ rsync
 
@@ -37,15 +37,27 @@ ENV ADDITIONAL_CONNECTOR_ARGS=${additional_connector_args}
 RUN pnpm cli connector link $ADDITIONAL_CONNECTOR_ARGS -p .
 
 ### Prune dependencies for production ###
+# Since pnpm 10, use `--prod` to skip devDependencies.
 # Keep prune + production install in one layer to avoid extra transient disk usage.
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
-  rm -rf node_modules packages/**/node_modules && NODE_ENV=production pnpm i
+  rm -rf node_modules packages/*/node_modules packages/*/*/node_modules \
+  && pnpm i --prod --frozen-lockfile
+
+# Verify dev dependencies were pruned and core can still load the connector kit.
+RUN test ! -e node_modules/husky \
+  && test ! -e packages/toolkit/connector-kit/node_modules/.bin/vitest \
+  && cd packages/core \
+  && node --input-type=module -e "await import('@logto/connector-kit')"
+
+### Sign build manifest (skipped when signing key secret is absent) ###
+RUN --mount=type=secret,id=build_manifest_signing_key \
+  node .scripts/build-manifest.js sign --key-file /run/secrets/build_manifest_signing_key
 
 ### Clean up ###
-RUN rm -rf .scripts pnpm-*.yaml packages/cloud
+RUN rm -rf .scripts pnpm-*.yaml packages/cloud packages/integration-tests packages/create
 
 ###### [STAGE] Seal ######
-FROM node:22-alpine AS app
+FROM node:26-alpine AS app
 WORKDIR /etc/logto
 ARG logto_oss_survey_endpoint=
 ARG private_key_rotation_grace_period=0

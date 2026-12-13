@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 
 import { type PasswordPolicyChecker } from '@logto/core-kit';
 import { type User, UsersPasswordEncryptionMethod } from '@logto/schemas';
-import { condObject } from '@silverhand/essentials';
+import { condObject, trySafe } from '@silverhand/essentials';
 import { z } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
@@ -14,6 +15,7 @@ import passwordEncryptionWorker from '../workers/password-encryption-worker.js';
 
 import { executeFirebaseScryptHash } from './firebase-scrypt.js';
 import { safeParseJson } from './json.js';
+import { executeShaCryptHash, isShaCryptAlgorithm, parseShaCryptDigest } from './sha-crypt.js';
 
 type LegacyPassword = {
   // `openssl list -digest-algorithms` will display the available digest algorithms.
@@ -34,6 +36,7 @@ function isLegacyHashAlgorithm(algorithm: string): boolean {
   if (
     isPbkdf2Algorithm(algorithm) ||
     isFirebaseScryptAlgorithm(algorithm) ||
+    isShaCryptAlgorithm(algorithm) ||
     algorithm === 'phpass' ||
     algorithm === 'crypt-md5'
   ) {
@@ -64,6 +67,32 @@ function parsePbkdf2Salt(salt: string): crypto.BinaryLike {
   return Buffer.from(hexSalt, 'hex');
 }
 
+const pbkdf2 = promisify(crypto.pbkdf2);
+
+const pbkdf2KeyLengthMax = 64;
+/** PBKDF2 runs `iterations` HMAC rounds for each digest-sized block of the key. */
+const pbkdf2WorkMax = 2_000_000;
+
+/**
+ * Validate the iterations, key length and digest of a PBKDF2 expression so that one verification on
+ * the main thread takes about a second. These positions must be literal; a `@` there does not
+ * parse.
+ */
+function assertPbkdf2Cost([, iterations = '', keylen = '', digest = '']: string[]): void {
+  const iterationCount = Number.parseInt(iterations, 10);
+  const keyLength = Number.parseInt(keylen, 10);
+  const blockLength = trySafe(() => crypto.createHash(digest).digest().length);
+
+  assertThat(
+    blockLength !== undefined &&
+      iterationCount >= 1 &&
+      keyLength >= 1 &&
+      keyLength <= pbkdf2KeyLengthMax &&
+      iterationCount * Math.ceil(keyLength / blockLength) <= pbkdf2WorkMax,
+    new RequestError({ code: 'password.invalid_legacy_password_format' })
+  );
+}
+
 function isLegacyPassword(value: string): [string, string[], string] | undefined {
   const json = safeParseJson(value);
 
@@ -90,6 +119,7 @@ function isLegacyPassword(value: string): [string, string[], string] | undefined
 /**
  * Parse legacy password expression in format: `['hash_method', ['args0', 'args1', '@'], 'hashed_password']` where `@` will be replaced with the input password.
  * @example parseLegacyPassword(['sha256', ['salt123', 'salt12345', '@'], 'hashed2345'])
+ * @example parseLegacyPassword(['sha512-crypt', ['@'], '$6$rounds=5000$salt$checksum'])
  */
 export const parseLegacyPassword = (passwordDigest: string | undefined): LegacyPassword => {
   assertThat(passwordDigest, new RequestError({ code: 'password.unsupported_encryption_method' }));
@@ -105,9 +135,15 @@ export const parseLegacyPassword = (passwordDigest: string | undefined): LegacyP
     new RequestError({ code: 'password.unsupported_legacy_hash_algorithm', algorithm })
   );
 
-  // Validate PBKDF2 salt format early to surface errors at user creation time
+  // Validate PBKDF2 salt format and cost early to surface errors at user creation time
   if (isPbkdf2Algorithm(algorithm) && args[0] !== undefined) {
     parsePbkdf2Salt(args[0]);
+    assertPbkdf2Cost(args);
+  }
+
+  // Validate the stored SHA-crypt string early to surface errors at user creation time
+  if (isShaCryptAlgorithm(algorithm)) {
+    parseShaCryptDigest(algorithm, encryptedPassword);
   }
 
   return {
@@ -119,7 +155,8 @@ export const parseLegacyPassword = (passwordDigest: string | undefined): LegacyP
 
 /**
  * Execute hash calculation based on the parsed expression
- * @returns The calculated hash as a hexadecimal string (or base64 for firebase-scrypt)
+ * @returns The calculated hash as a hexadecimal string (base64 for firebase-scrypt, the complete
+ * crypt string for sha256-crypt and sha512-crypt)
  */
 export const executeLegacyHash = async (
   parsedExpression: LegacyPassword,
@@ -129,6 +166,10 @@ export const executeLegacyHash = async (
 
   if (isFirebaseScryptAlgorithm(algorithm)) {
     return executeFirebaseScryptHash(args, inputPassword);
+  }
+
+  if (isShaCryptAlgorithm(algorithm)) {
+    return executeShaCryptHash(algorithm, parsedExpression.encryptedPassword, inputPassword);
   }
 
   // Replace @ with input password
@@ -141,15 +182,15 @@ export const executeLegacyHash = async (
       throw new RequestError({ code: 'password.invalid_legacy_password_format' });
     }
 
-    return crypto
-      .pbkdf2Sync(
-        inputPassword,
-        parsePbkdf2Salt(salt),
-        Number.parseInt(`${iterations}`, 10),
-        Number.parseInt(`${keylen}`, 10),
-        digest
-      )
-      .toString('hex');
+    const derivedKey = await pbkdf2(
+      inputPassword,
+      parsePbkdf2Salt(salt),
+      Number.parseInt(`${iterations}`, 10),
+      Number.parseInt(`${keylen}`, 10),
+      digest
+    );
+
+    return derivedKey.toString('hex');
   }
 
   // Use `node:crypto` for hash calculation

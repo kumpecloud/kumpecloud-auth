@@ -11,8 +11,12 @@ import { z } from 'zod';
 
 import { type SearchOptions } from '#src/database/utils.js';
 import { buildManagementApiContext } from '#src/libraries/hook/utils.js';
+import { type WithAuthContext } from '#src/middleware/koa-auth/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
 import { type WithHookContext } from '#src/middleware/koa-management-api-hooks.js';
+import koaManagementApiPermission, {
+  type ManagementApiPermissionPolicy,
+} from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 
 import { type TwoRelationsQueries } from './RelationQueries.js';
@@ -133,10 +137,22 @@ type SchemaRouterConfig<Key extends string> = {
    */
   entityGuard?: z.ZodTypeAny;
   /**
+   * Fields to omit from native create and update request bodies, as well as schema-derived
+   * responses. A custom `entityGuard` takes precedence for responses.
+   */
+  hiddenFields?: Partial<Record<Exclude<Key, 'id'>, true>>;
+  /**
    * If the GET route's pagination is optional.
    * @default false
    */
   isPaginationOptional?: boolean;
+  /**
+   * Static Management API permission policies for native CRUD routes.
+   * Omitted actions stay undeclared and default to requiring `all` via `managementRouter`.
+   */
+  permissions?: Partial<
+    Record<'get' | 'post' | 'getById' | 'patchById' | 'deleteById', ManagementApiPermissionPolicy>
+  >;
 };
 
 type RelationRoutesConfig = {
@@ -152,6 +168,16 @@ type RelationRoutesConfig = {
    * @default false
    */
   isPaginationOptional?: boolean;
+  /**
+   * Static Management API permission policies for relation routes.
+   * Omitted actions stay undeclared and default to requiring `all` via `managementRouter`.
+   */
+  permissions?: Partial<Record<'get' | 'post' | 'put' | 'delete', ManagementApiPermissionPolicy>>;
+  /**
+   * Optional async validator invoked on the target relation IDs before `POST` insert and `PUT`
+   * replace mutations (not on `GET` or `DELETE`).
+   */
+  validateRelationIds?: (relationIds: readonly string[]) => Promise<void>;
 };
 
 /**
@@ -172,18 +198,23 @@ export default class SchemaRouter<
   CreateSchema extends Partial<SchemaLike<Key> & { id: string }>,
   Schema extends SchemaLike<Key> & { id: string },
   StateT = unknown,
-  CustomT extends WithHookContext = WithHookContext,
+  CustomT extends WithHookContext & WithAuthContext = WithHookContext & WithAuthContext,
 > extends Router<StateT, CustomT> {
   public readonly config: SchemaRouterConfig<Key>;
 
   constructor(
     public readonly schema: GeneratedSchema<Key, CreateSchema, Schema>,
     public readonly queries: SchemaQueries<Key, CreateSchema, Schema>,
-    config: DeepPartial<SchemaRouterConfig<Key>> = {}
+    config: DeepPartial<Omit<SchemaRouterConfig<Key>, 'permissions'>> &
+      Pick<SchemaRouterConfig<Key>, 'permissions'> = {}
   ) {
     super({ prefix: '/' + tableToPathname(schema.table) });
 
-    this.config = deepmerge(defaultConfig, config, { isMergeableObject: isPlainObject });
+    const { permissions, ...restConfig } = config;
+    this.config = {
+      ...deepmerge(defaultConfig, restConfig, { isMergeableObject: isPlainObject }),
+      permissions,
+    };
 
     // Apply global middlewares (those without specific scope)
     if (this.config.middlewares?.length) {
@@ -246,7 +277,13 @@ export default class SchemaRouter<
       GeneratedSchema<string, RelationCreateSchema, RelationSchema>
     >,
     pathname = tableToPathname(relationQueries.schemas[1].table),
-    { disabled, hookEvent, isPaginationOptional }: Partial<RelationRoutesConfig> = {}
+    {
+      disabled,
+      hookEvent,
+      isPaginationOptional,
+      permissions,
+      validateRelationIds,
+    }: Partial<RelationRoutesConfig> = {}
   ) {
     const relationSchema = relationQueries.schemas[1];
     const relationSchemaId = camelCaseSchemaId(relationSchema);
@@ -267,6 +304,7 @@ export default class SchemaRouter<
     if (!disabled?.get) {
       this.get(
         `/:id/${pathname}`,
+        this.#buildPermissionMiddleware(permissions?.get),
         koaPagination({ isOptional: isPaginationOptional }),
         koaGuard({
           params: z.object({ id: z.string().min(1) }),
@@ -297,6 +335,7 @@ export default class SchemaRouter<
 
     this.post(
       `/:id/${pathname}`,
+      this.#buildPermissionMiddleware(permissions?.post),
       koaGuard({
         params: z.object({ id: z.string().min(1) }),
         body: z.object({ [columns.relationSchemaIds]: z.string().min(1).array().nonempty() }),
@@ -308,6 +347,8 @@ export default class SchemaRouter<
           params: { id },
           body: { [columns.relationSchemaIds]: relationIds },
         } = ctx.guard;
+
+        await validateRelationIds?.(relationIds ?? []);
 
         await relationQueries.insert(
           ...(relationIds?.map((relationId) => ({
@@ -323,6 +364,7 @@ export default class SchemaRouter<
 
     this.put(
       `/:id/${pathname}`,
+      this.#buildPermissionMiddleware(permissions?.put),
       koaGuard({
         params: z.object({ id: z.string().min(1) }),
         body: z.object({ [columns.relationSchemaIds]: z.string().min(1).array() }),
@@ -335,6 +377,8 @@ export default class SchemaRouter<
           body: { [columns.relationSchemaIds]: relationIds },
         } = ctx.guard;
 
+        await validateRelationIds?.(relationIds ?? []);
+
         await relationQueries.replace(id, relationIds ?? []);
         ctx.status = 204;
         appendHookContext(ctx, id);
@@ -344,6 +388,7 @@ export default class SchemaRouter<
 
     this.delete(
       `/:id/${pathname}/:${camelCaseSchemaId(relationSchema)}`,
+      this.#buildPermissionMiddleware(permissions?.delete),
       koaGuard({
         params: z
           .object({ id: z.string().min(1) })
@@ -373,15 +418,32 @@ export default class SchemaRouter<
 
   #addRoutes() {
     const { queries, schema, config } = this;
-    const { disabled, searchFields, idLength, entityGuard, isPaginationOptional } = config;
+    const {
+      disabled,
+      searchFields,
+      idLength,
+      entityGuard,
+      hiddenFields = {},
+      isPaginationOptional,
+      permissions,
+    } = config;
+    const responseGuard = entityGuard ?? schema.guard.omit(hiddenFields);
+    // @ts-expect-error -- `.omit()` doesn't play well with generic schema keys.
+    const createBodyGuard = schema.createGuard.omit({ id: true, ...hiddenFields });
+    // @ts-expect-error -- `.omit()` doesn't play well with generic schema keys.
+    // eslint-disable-next-line no-restricted-syntax -- Zod `.omit()` loses the output type for generic schema keys.
+    const updateBodyGuard = schema.updateGuard.omit({ id: true, ...hiddenFields }) as z.ZodType<
+      Partial<Schema>
+    >;
 
     if (!disabled.get) {
       this.get(
         '/',
+        this.#buildPermissionMiddleware(permissions?.get),
         koaPagination({ isOptional: isPaginationOptional }),
         koaGuard({
           query: z.object({ q: z.string().optional() }),
-          response: (entityGuard ?? schema.guard).array(),
+          response: responseGuard.array(),
           status: this.#collectRouteStatuses('get', [200]),
         }),
         this.#assembleQualifiedMiddlewares('get'),
@@ -400,11 +462,11 @@ export default class SchemaRouter<
     if (!disabled.post) {
       this.post(
         '/',
+        this.#buildPermissionMiddleware(permissions?.post),
         koaGuard({
-          // @ts-expect-error -- `.omit()` doesn't play well with generics
-          body: schema.createGuard.omit({ id: true }),
-          response: entityGuard ?? schema.guard,
-          status: this.#collectRouteStatuses('post', [201]), // TODO: 409/422 for conflict?
+          body: createBodyGuard,
+          response: responseGuard,
+          status: this.#collectRouteStatuses('post', [201, 422]),
         }),
         this.#assembleQualifiedMiddlewares('post'),
         async (ctx, next) => {
@@ -423,9 +485,10 @@ export default class SchemaRouter<
     if (!disabled.getById) {
       this.get(
         '/:id',
+        this.#buildPermissionMiddleware(permissions?.getById),
         koaGuard({
           params: z.object({ id: z.string().min(1) }),
-          response: entityGuard ?? schema.guard,
+          response: responseGuard,
           status: this.#collectRouteStatuses('get', [200, 404]),
         }),
         this.#assembleQualifiedMiddlewares('get'),
@@ -439,11 +502,12 @@ export default class SchemaRouter<
     if (!disabled.patchById) {
       this.patch(
         '/:id',
+        this.#buildPermissionMiddleware(permissions?.patchById),
         koaGuard({
           params: z.object({ id: z.string().min(1) }),
-          body: schema.updateGuard,
-          response: entityGuard ?? schema.guard,
-          status: this.#collectRouteStatuses('patch', [200, 404]), // TODO: 409/422 for conflict?
+          body: updateBodyGuard,
+          response: responseGuard,
+          status: this.#collectRouteStatuses('patch', [200, 404, 422]),
         }),
         this.#assembleQualifiedMiddlewares('patch'),
         async (ctx, next) => {
@@ -456,6 +520,7 @@ export default class SchemaRouter<
     if (!disabled.deleteById) {
       this.delete(
         '/:id',
+        this.#buildPermissionMiddleware(permissions?.deleteById),
         koaGuard({
           params: z.object({ id: z.string().min(1) }),
           status: this.#collectRouteStatuses('delete', [204, 404]),
@@ -469,6 +534,14 @@ export default class SchemaRouter<
         }
       );
     }
+  }
+
+  #buildPermissionMiddleware(policy?: ManagementApiPermissionPolicy): Middleware<StateT, CustomT> {
+    if (policy) {
+      return koaManagementApiPermission(policy);
+    }
+
+    return async (_ctx, next) => next();
   }
 
   #assembleQualifiedMiddlewares<StateT, ContextT extends IRouterParamContext, ResponseBodyT>(

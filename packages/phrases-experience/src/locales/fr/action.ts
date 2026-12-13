@@ -36,8 +36,11 @@ const action = {
   single_sign_on: 'Connexion unique',
   authorize: 'Autoriser',
   use_another_account: 'Utiliser un autre compte',
+  sign_in_with_another_account: 'Se connecter avec un autre compte',
   back_to_current_account: 'Retour au compte actuel',
   done: 'Terminé',
+  close: 'Fermer',
+  clear: 'Effacer',
 };
 
 export default Object.freeze(action);

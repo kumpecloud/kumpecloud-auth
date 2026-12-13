@@ -45,8 +45,25 @@ const session = {
     invalid_backup_code: 'Código de backup inválido.',
     mfa_policy_not_user_controlled: 'A política de MFA não é controlada pelo usuário.',
     mfa_factor_not_enabled: 'O fator MFA não está habilitado.',
+    mfa_factor_not_enrolled: 'O usuário não configurou este fator MFA.',
     suggest_additional_mfa:
       'Para maior proteção, considere adicionar outro método de MFA. Você pode pular esta etapa e continuar.',
+  },
+  trusted_device_suggest_opt_in: 'Escolha se deseja confiar neste dispositivo.',
+  step_up: {
+    invalid_interaction_event:
+      'A autenticação step-up está disponível apenas para interações de login.',
+    subject_not_found:
+      'Nenhuma sessão autenticada foi encontrada para a autenticação step-up. Faça login novamente.',
+    subject_mismatch:
+      'A conta que você usou não corresponde à conta com a qual você fez login. Tente novamente com a conta com a qual você entrou.',
+    forbidden_route: 'Esta rota não é permitida durante a autenticação step-up.',
+    forbidden_identifier:
+      'Um identificador não é permitido durante a autenticação step-up. Tente novamente sem o campo identificador.',
+    acr_not_satisfied:
+      'A verificação concluída não atende ao contexto de autenticação solicitado. Verifique outro método.',
+    require_verification:
+      'É necessário verificar um dos seus métodos existentes para atingir o contexto de autenticação solicitado.',
   },
   passkey_sign_in: {
     pending_info_not_found:

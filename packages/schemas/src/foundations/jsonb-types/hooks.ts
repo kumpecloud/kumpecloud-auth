@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { classify } from '../schema-classification.js';
+
 /**
  * We categorize the hook events into three types:
  *
@@ -19,6 +21,7 @@ export enum InteractionHookEvent {
 // DataHookEvent
 export enum DataHookSchema {
   User = 'User',
+  TrustedDevice = 'TrustedDevice',
   Role = 'Role',
   Scope = 'Scope',
   Organization = 'Organization',
@@ -39,7 +42,7 @@ type BasicDataHookEvent = `${DataHookSchema}.${DataHookBasicMutationType}`;
 
 // Custom DataHook mutable schemas
 type CustomDataHookMutableSchema =
-  | `${DataHookSchema}.Data`
+  | `${Exclude<DataHookSchema, DataHookSchema.TrustedDevice>}.Data`
   | `${DataHookSchema.User}.SuspensionStatus`
   | `${DataHookSchema.Role}.Scopes`
   | `${DataHookSchema.Organization}.Membership`
@@ -48,7 +51,10 @@ type CustomDataHookMutableSchema =
 type DataHookPropertyUpdateEvent =
   `${CustomDataHookMutableSchema}.${DataHookDetailMutationType.Updated}`;
 
-export type ExceptionHookEvent = 'Identifier.Lockout';
+export type ExceptionHookEvent =
+  | 'Identifier.Lockout'
+  | 'Message.RateLimited'
+  | 'Grant.LimitExceeded';
 
 export type DataHookEvent = BasicDataHookEvent | DataHookPropertyUpdateEvent;
 
@@ -62,6 +68,8 @@ export const hookEvents = Object.freeze([
   'User.Deleted',
   'User.Data.Updated',
   'User.SuspensionStatus.Updated',
+  'TrustedDevice.Created',
+  'TrustedDevice.Deleted',
   'Role.Created',
   'Role.Deleted',
   'Role.Data.Updated',
@@ -81,6 +89,8 @@ export const hookEvents = Object.freeze([
   'OrganizationScope.Deleted',
   'OrganizationScope.Data.Updated',
   'Identifier.Lockout',
+  'Message.RateLimited',
+  'Grant.LimitExceeded',
 ] as const satisfies Array<InteractionHookEvent | DataHookEvent | ExceptionHookEvent>);
 
 /** The type of hook event values that can be registered. */
@@ -103,11 +113,11 @@ export const hookConfigGuard = z.object({
   /** Method fixed to `POST` */
   url: z.string(),
   /** Additional headers that attach to the request */
-  headers: z.record(z.string()).optional(),
+  headers: z.record(classify(z.string(), { type: 'credential' })).optional(),
   /**
    * @deprecated
    * Retry times when hook response status >= 500.
-   * Now the retry times is fixed to 3.
+   * No longer affects deliveries, which are retried with exponential backoff for up to 24 hours.
    * Keep for backward compatibility.
    */
   retries: z.number().gte(0).lte(3).optional(),

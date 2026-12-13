@@ -26,6 +26,9 @@
                     "hideLogtoBranding": {
                       "description": "Cloud only. Whether to hide the Logto branding on hosted sign-in pages."
                     },
+                    "ssoBrandingBeforeEmailMatch": {
+                      "description": "Whether to include SSO connector branding (display name and logos) in the public sign-in experience before an email domain matches. Defaults to true."
+                    },
                     "signIn": {
                       "description": "Sign-in method settings."
                     },
@@ -63,6 +66,9 @@
                         }
                       }
                     },
+                    "crossOriginOpenerPolicy": {
+                      "description": "The `Cross-Origin-Opener-Policy` header sent with the hosted sign-in page while Custom UI assets are configured. `unsafe-none` (the default) sends no header."
+                    },
                     "passwordPolicy": {
                       "description": "Password policies to adjust the password strength requirements."
                     },
@@ -78,7 +84,15 @@
                       }
                     },
                     "mfa": {
-                      "description": "MFA settings"
+                      "description": "MFA settings",
+                      "properties": {
+                        "skipAdditionalBindingSuggestion": {
+                          "description": "Whether to skip suggesting another MFA factor to a user whose only MFA factor is the email, phone number, or passkey they can also sign in with. Defaults to `false`. Required MFA set-up is not affected."
+                        },
+                        "verificationCodeEnrollment": {
+                          "description": "Which users count as enrolled in the email and phone verification code MFA factors. `Implicit` (the default when absent): every user with a primary email or phone. `Explicit`: only users who enrolled the factor and have the primary email or phone."
+                        }
+                      }
                     },
                     "adaptiveMfa": {
                       "description": "Adaptive MFA settings."
@@ -96,16 +110,19 @@
                       "description": "Custom sentinel policy settings. Use this field to customize the user lockout policy. The default value is 100 failed attempts within one hour. The user will be locked out for 60 minutes after exceeding the limit."
                     },
                     "emailBlocklistPolicy": {
-                      "description": "Define email restriction policies. Users will be prohibited from registering or linking any email addresses that are included in the blocklist.",
+                      "description": "Define email restriction policies for registering or linking email addresses.",
                       "properties": {
-                        "blockDisposableAddress": {
+                        "blockDisposableAddresses": {
                           "description": "Cloud only.  Whether to block disposable email addresses. Once enabled, Logto will check the email domain against a list of known disposable email domains. If the domain is found in the list, the email address will be blocked."
                         },
                         "blockSubaddressing": {
                           "description": "Whether to block sub-addresses. (E.g., example+shopping@test.com)"
                         },
+                        "customAllowlist": {
+                          "description": "Custom allowlist of email addresses, domains, or wildcard email address patterns. Examples: `bar@example.com`, `@example.com`, `foo*@example.com`, `@*.example.com`."
+                        },
                         "customBlocklist": {
-                          "description": "Custom blocklist of email addresses or domains."
+                          "description": "Custom blocklist of email addresses, domains, or wildcard email address patterns. Examples: `bar@example.com`, `@example.com`, `foo*@example.com`, `@*.example.com`."
                         }
                       }
                     }
@@ -121,7 +138,7 @@
       },
       "patch": {
         "summary": "Update default sign-in experience settings",
-        "description": "Update the default sign-in experience settings with the provided data.",
+        "description": "Update the default sign-in experience settings with the provided data. This operation can weaken or modify authentication security policies including `mfa`, `sentinelPolicy`, `captchaPolicy`, `passwordPolicy`, and `socialSignIn.automaticAccountLinking`.",
         "parameters": [
           {
             "name": "removeUnusedDemoSocialConnector",
@@ -142,6 +159,9 @@
                   },
                   "hideLogtoBranding": {
                     "description": "Cloud only. Whether to hide the Logto branding on hosted sign-in pages."
+                  },
+                  "ssoBrandingBeforeEmailMatch": {
+                    "description": "Whether to include SSO connector branding (display name and logos) in the public sign-in experience before an email domain matches. Defaults to true."
                   },
                   "signIn": {
                     "description": "Sign-in method settings"
@@ -177,6 +197,9 @@
                       }
                     }
                   },
+                  "crossOriginOpenerPolicy": {
+                    "description": "The `Cross-Origin-Opener-Policy` header to send with the hosted sign-in page while Custom UI assets are configured. `unsafe-none` (the default) sends no header; other values require Bring your UI. Any other value cuts off apps that open the sign-in page in a popup and rely on `window.opener`. Popups the Custom UI opens itself also lose `window.opener` when they navigate back to the Custom UI (for example, to a social sign-in callback), and with `same-origin` they lose it as soon as they open, so `same-origin-allow-popups` is recommended over `same-origin`."
+                  },
                   "passwordPolicy": {
                     "description": "Password policies to adjust the password strength requirements."
                   },
@@ -192,7 +215,15 @@
                     }
                   },
                   "mfa": {
-                    "description": "MFA settings"
+                    "description": "MFA settings",
+                    "properties": {
+                      "skipAdditionalBindingSuggestion": {
+                        "description": "Whether to skip suggesting another MFA factor to a user whose only MFA factor is the email, phone number, or passkey they can also sign in with. Defaults to `false`. Required MFA set-up is not affected."
+                      },
+                      "verificationCodeEnrollment": {
+                        "description": "Which users count as enrolled in the email and phone verification code MFA factors. `Implicit` (the default when absent): every user with a primary email or phone. `Explicit`: only users who enrolled the factor and have the primary email or phone. New tenants start in `Explicit`; omitting this field when updating `mfa` resets it to `Implicit`."
+                      }
+                    }
                   },
                   "adaptiveMfa": {
                     "description": "Adaptive MFA settings. Only effective when developer features are enabled."
@@ -210,16 +241,19 @@
                     "description": "Custom sentinel policy settings. Use this field to customize the user lockout policy. The default value is 100 failed attempts within one hour. The user will be locked out for 60 minutes after exceeding the limit."
                   },
                   "emailBlocklistPolicy": {
-                    "description": "Define email restriction policies. Users will be prohibited from registering or linking any email addresses that are included in the blocklist.",
+                    "description": "Define email restriction policies for registering or linking email addresses.",
                     "properties": {
-                      "blockDisposableAddress": {
+                      "blockDisposableAddresses": {
                         "description": "Cloud only.  Whether to block disposable email addresses. Once enabled, Logto will check the email domain against a list of known disposable email domains. If the domain is found in the list, the email address will be blocked."
                       },
                       "blockSubaddressing": {
                         "description": "Whether to block sub-addresses. (E.g., example+shopping@test.com)"
                       },
+                      "customAllowlist": {
+                        "description": "Custom allowlist of email addresses, domains, or wildcard email address patterns. Examples: `bar@example.com`, `@example.com`, `foo*@example.com`, `@*.example.com`."
+                      },
                       "customBlocklist": {
-                        "description": "Custom blocklist of email addresses or domains."
+                        "description": "Custom blocklist of email addresses, domains, or wildcard email address patterns. Examples: `bar@example.com`, `@example.com`, `foo*@example.com`, `@*.example.com`."
                       }
                     }
                   }
@@ -230,7 +264,22 @@
         },
         "responses": {
           "200": {
-            "description": "Updated default sign-in experience settings."
+            "description": "Updated default sign-in experience settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "mfa": {
+                      "properties": {
+                        "verificationCodeEnrollment": {
+                          "description": "Which users count as enrolled in the email and phone verification code MFA factors. `Implicit` (the default when absent): every user with a primary email or phone. `Explicit`: only users who enrolled the factor and have the primary email or phone."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Bad request. Invalid data provided."

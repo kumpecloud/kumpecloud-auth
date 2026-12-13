@@ -1,14 +1,16 @@
 import { X509Certificate } from 'node:crypto';
 
-import * as validator from '@authenio/samlify-node-xmllint';
+import * as xmllintValidator from '@authenio/samlify-xmllint-wasm';
 import { ssoSamlAssertionContentGuard, type SsoSamlAssertionContent } from '@logto/schemas';
 import { type Optional, appendPath, tryThat } from '@silverhand/essentials';
 import { conditional } from '@silverhand/essentials';
-import { HTTPError, got } from 'got';
+import { HTTPError } from 'got';
+import pLimit from 'p-limit';
 import * as saml from 'samlify';
-import { z, ZodError } from 'zod';
+import { z } from 'zod';
 
 import { ssoPath } from '#src/constants/index.js';
+import { ssrfProtectedGot } from '#src/utils/outbound-request.js';
 
 import {
   SsoConnectorConfigErrorCodes,
@@ -26,6 +28,13 @@ import {
 } from '../types/saml.js';
 
 type ESamlHttpRequest = Parameters<saml.ServiceProviderInstance['parseLoginResponse']>[2];
+
+// Each validation starts its own xmllint worker thread, so cap how many run at once.
+const limitSchemaValidation = pLimit(2);
+const validator = {
+  validate: async (xml: string) =>
+    limitSchemaValidation(async () => xmllintValidator.validate(xml)),
+};
 
 /**
  * Return the parsed SAML metadata using SAML identity provider initiated with SAML metadata.
@@ -57,11 +66,14 @@ export const parseXmlMetadata = (
     signInEndpoint: singleSignOnService,
   };
 
-  // The type inference of the return type of `getX509Certificate` is any, will be guarded by later zod parser if it is not string-typed.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-  const rawX509Certificate: string = idP.entityMeta.getX509Certificate(
+  // The `samlify` type models `getX509Certificate` as `string | string[]`; the signing use has a
+  // single cert. A missing value falls through to `getPemCertificate`, which rejects it below.
+  const rawX509CertificateValue = idP.entityMeta.getX509Certificate(
     saml.Constants.wording.certUse.signing
   );
+  const rawX509Certificate = Array.isArray(rawX509CertificateValue)
+    ? (rawX509CertificateValue[0] ?? '')
+    : rawX509CertificateValue;
 
   const certificate = tryThat(
     () => getPemCertificate(rawX509Certificate),
@@ -103,7 +115,7 @@ export const parseXmlMetadata = (
  */
 export const fetchSamlMetadataXml = async (metadataUrl: string): Promise<Optional<string>> => {
   try {
-    const { body } = await got.get(metadataUrl);
+    const { body } = await ssrfProtectedGot.get(metadataUrl);
 
     const result = z.string().safeParse(body);
 
@@ -167,12 +179,15 @@ export const getExtendedUserInfoFromRawUserProfile = (
  * @param request The SAML assertion sent by IdP (after getting the SAML auth request).
  * @param identityProvider The SAML identity provider instance (where we can get parsed IdP metadata).
  * @param metadata The selected part of metadata of the SAML SSO connector.
+ * @param defaultSpEntityId The connector's SP entity ID on the tenant's default domain, accepted as
+ * the audience along with `metadata.entityId`.
  * @returns The returned info contained in the SAML assertion.
  */
 export const handleSamlAssertion = async (
   request: ESamlHttpRequest,
   identityProvider: saml.IdentityProviderInstance,
-  metadata: { entityId: string; x509Certificate: string }
+  metadata: { entityId: string; x509Certificate: string },
+  defaultSpEntityId: string
 ): Promise<SsoSamlAssertionContent> => {
   const { entityId: entityID, x509Certificate } = metadata;
 
@@ -185,20 +200,37 @@ export const handleSamlAssertion = async (
   // Used to check whether xml content is valid in format.
   saml.setSchemaValidator(validator);
 
-  try {
-    const assertionResult = await serviceProvider.parseLoginResponse(
-      identityProvider,
-      'post',
-      request
-    );
+  const { extract } = await serviceProvider
+    .parseLoginResponse(identityProvider, 'post', request)
+    .catch((error: unknown) => {
+      throw new SsoConnectorError(SsoConnectorErrorCodes.AuthorizationFailed, {
+        message: 'Invalid SAML assertion',
+        error,
+      });
+    });
 
-    return ssoSamlAssertionContentGuard.parse(assertionResult.extract);
-  } catch (error: unknown) {
+  // `samlify` does not check the audience, and the signature only shows that the IdP issued the
+  // assertion, not which service provider it is for. Match this connector's SP entity IDs exactly.
+  const spEntityIds = [...new Set([entityID, defaultSpEntityId])];
+  const audiences = [extract.audience ?? []].flat();
+
+  if (!audiences.some((audience) => spEntityIds.includes(audience))) {
     throw new SsoConnectorError(SsoConnectorErrorCodes.AuthorizationFailed, {
-      message: 'Invalid SAML assertion',
-      error: error instanceof ZodError ? error.flatten() : error,
+      message: 'SAML assertion audience does not match the SP entity ID',
+      error: { expected: spEntityIds, actual: audiences },
     });
   }
+
+  const result = ssoSamlAssertionContentGuard.safeParse(extract);
+
+  if (!result.success) {
+    throw new SsoConnectorError(SsoConnectorErrorCodes.AuthorizationFailed, {
+      message: 'Invalid SAML assertion',
+      error: result.error.flatten(),
+    });
+  }
+
+  return result.data;
 };
 
 /**

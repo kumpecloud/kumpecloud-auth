@@ -3,15 +3,18 @@ import {
   InteractionHookEvent,
   managementApiHooksRegistration,
   type HookConfig,
+  type ExceptionHookEvent,
   type HookEvent,
   type HookEventPayload,
   type ManagementApiContext,
 } from '@logto/schemas';
+import { generateStandardId } from '@logto/shared';
 import { conditional, trySafe } from '@silverhand/essentials';
 import { type Context } from 'koa';
 import { type IRouterParamContext } from 'koa-router';
-import ky, { type KyResponse } from 'ky';
+import ky, { HTTPError, type KyResponse } from 'ky';
 
+import { ssrfProtectedFetch } from '#src/utils/outbound-request.js';
 import { sign } from '#src/utils/sign.js';
 
 export const parseResponse = async (response: KyResponse) => {
@@ -25,26 +28,111 @@ export const parseResponse = async (response: KyResponse) => {
 
 type SendWebhookRequest = {
   hookConfig: HookConfig;
-  payload: HookEventPayload;
   signingKey: string;
+  signal?: AbortSignal;
+  /** Disable in-call HTTP retries and preserve `Retry-After` headers for queue-managed retries. */
+  disableRetries?: boolean;
+} & ({ payload: HookEventPayload; body?: never } | { body: string; payload?: never });
+
+const rangeInclusive = (start: number, end: number) =>
+  Array.from({ length: end - start + 1 }, (_, index) => start + index);
+
+const webhookRetryLimit = 3;
+const webhookRequestTimeoutMs = 10_000;
+/** Ky only accepts `statusCodes` as a number list; HTTP 5xx class is 500–599. */
+const webhookRetryStatusCodes = rangeInclusive(500, 599);
+
+/**
+ * Ky 1.2.3 always honors `Retry-After` on 503: `afterStatusCodes` is hardcoded to
+ * `[413, 429, 503]` and cannot be overridden.
+ * See https://github.com/sindresorhus/ky/issues/473
+ * `timeout` / `backoffLimit` do not cap that delay, and `Retry-After: 0` skips
+ * further attempts (fixed in ky 1.5.0: https://github.com/sindresorhus/ky/pull/604).
+ * Drop the header so webhook 5xx stays on the short in-process backoff.
+ *
+ * Preferred fix after upgrading to ky >= 1.5.0: set `retry.afterStatusCodes: []`
+ * instead of mutating the response.
+ * https://github.com/sindresorhus/ky/releases/tag/v1.5.0
+ * https://github.com/sindresorhus/ky/pull/598
+ * https://github.com/sindresorhus/ky#retry
+ */
+const dropRetryAfterHeader = async (
+  _request: Request,
+  _options: unknown,
+  response: Response
+): Promise<Response> => {
+  if (response.status !== 503 || !response.headers.has('retry-after')) {
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+  headers.delete('retry-after');
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 };
 
-export const sendWebhookRequest = async ({
-  hookConfig,
-  payload,
-  signingKey,
-}: SendWebhookRequest) => {
+/**
+ * Test payloads retry on HTTP 5xx only. Ky 1.2.3 retries any non-timeout
+ * error once POST is in `methods`; `statusCodes` only filters HTTPError.
+ * Rethrow network failures so they stay at one attempt. Do not return
+ * `ky.stop` — that resolves the request as success.
+ */
+const abortRetryOnNonHttpError = ({ error }: { error: Error }) => {
+  if (!(error instanceof HTTPError)) {
+    throw error;
+  }
+};
+
+export const sendWebhookRequest = async (request: SendWebhookRequest) => {
+  const { hookConfig, signingKey, signal } = request;
   const { url, headers, retries } = hookConfig;
+  const hasContentType = Object.keys(headers ?? {}).some(
+    (key) => key.toLowerCase() === 'content-type'
+  );
+  const rawOrObjectPayload = request.body ?? request.payload;
 
   return ky.post(url, {
     headers: {
       'user-agent': 'Logto (https://logto.io/)',
+      ...conditional(
+        request.body !== undefined && !hasContentType && { 'content-type': 'application/json' }
+      ),
       ...headers,
-      ...conditional(signingKey && { 'logto-signature-sha-256': sign(signingKey, payload) }),
+      ...conditional(
+        signingKey && { 'logto-signature-sha-256': sign(signingKey, rawOrObjectPayload) }
+      ),
     },
-    json: payload,
-    retry: { limit: retries ?? 3 },
-    timeout: 10_000,
+    ...(request.body === undefined ? { json: request.payload } : { body: request.body }),
+    // The hook URL is tenant-supplied; keep delivery off the deployment's private network.
+    // Ky only links `signal` to the request it clones for `fetch`, and some supported Node.js
+    // versions lose that link, so the abort would never reach the socket. Hand it over directly.
+    fetch: signal
+      ? async (input, init) => ssrfProtectedFetch(input, { ...init, signal })
+      : ssrfProtectedFetch,
+    ...conditional(signal && { signal }),
+    timeout: webhookRequestTimeoutMs,
+    ...(request.disableRetries
+      ? {
+          retry: 0,
+        }
+      : {
+          // Test payloads retry POST requests on HTTP 5xx only. 408 and 429 are intentionally
+          // excluded so receivers cannot control this short retry window.
+          retry: {
+            limit: retries ?? webhookRetryLimit,
+            methods: ['post'],
+            statusCodes: webhookRetryStatusCodes,
+            // `afterStatusCodes: []` is ignored on ky 1.2.3; see dropRetryAfterHeader.
+          },
+          hooks: {
+            afterResponse: [dropRetryAfterHeader],
+            beforeRetry: [abortRetryOnNonHttpError],
+          },
+        }),
   });
 };
 
@@ -71,6 +159,7 @@ export const generateHookTestPayload = (hookId: string, event: HookEvent): HookE
       },
       profile: {},
       applicationId: 'fake-application-id',
+      cimdClientId: null,
       isSuspended: false,
       lastSignInAt: now.getTime(),
       createdAt: now.getTime(),
@@ -94,8 +183,11 @@ export const generateHookTestPayload = (hookId: string, event: HookEvent): HookE
 
   const isInteractionHookEvent = (event: HookEvent): event is InteractionHookEvent =>
     Object.values<string>(InteractionHookEvent).includes(event);
+  const isExceptionHookEvent = (event: HookEvent): event is ExceptionHookEvent =>
+    ['Identifier.Lockout', 'Message.RateLimited', 'Grant.LimitExceeded'].includes(event);
 
   const basicPayload = {
+    deliveryId: generateStandardId(),
     hookId,
     createdAt: now.toISOString(),
     userAgent: 'fake-user-agent',
@@ -106,6 +198,14 @@ export const generateHookTestPayload = (hookId: string, event: HookEvent): HookE
       event,
       ...basicPayload,
       ...interactionHookContext,
+    };
+  }
+
+  if (isExceptionHookEvent(event)) {
+    return {
+      event,
+      ...basicPayload,
+      ...dataHookContext,
     };
   }
 

@@ -73,8 +73,15 @@ const user_details = {
   },
   mfa: {
     field_name: 'Autenticação de dois fatores',
+    require_mfa: 'Exigir configuração de MFA',
+    require_mfa_description:
+      'Este usuário deve configurar pelo menos um fator de MFA antes de concluir o login. Ele não pode pular a configuração.',
     field_description: 'Este usuário habilitou fatores de autenticação de 2 etapas.',
     name_column: 'Autenticação de dois fatores',
+    implicit_factor_tip:
+      'Este usuário tem um e-mail ou número de telefone verificado, então ele conta para a verificação em 2 etapas sem ter sido configurado. Para contar apenas usuários que a configuraram, altere "Verificação em 2 etapas por e-mail/SMS" na página de autenticação multifator.',
+    not_counted_factor_tip:
+      'Este fator não conta para a verificação em 2 etapas, porque o usuário não tem um e-mail ou número de telefone principal correspondente, ou o fator está desativado na página de autenticação multifator. Você pode removê-lo.',
     field_description_empty: 'Este usuário não habilitou fatores de autenticação em duas etapas.',
     deletion_confirmation:
       'Você está removendo o existente <name/> para a verificação em duas etapas. Tem certeza de que deseja continuar?',
@@ -96,6 +103,11 @@ const user_details = {
     'Tem certeza de que deseja reativar este usuário? Fazendo isso permitirá quaisquer tentativas de login para este usuário.',
   reactivate_action: 'Reativar',
   user_reactivated: 'O usuário foi reativado',
+  unlock_user: 'Desbloquear usuário',
+  unlock_user_reminder:
+    'Tem certeza de que deseja desbloquear este usuário? Isso limpará todos os bloqueios causados por tentativas de login e verificação de segurança malsucedidas. Desbloqueie manualmente apenas se tiver confirmado a identidade do usuário e garantido que não houve tentativas de acesso não autorizadas.',
+  unlock_action: 'Desbloquear',
+  user_unlocked: 'O usuário foi desbloqueado.',
   roles: {
     name_column: 'Papel de usuário',
     description_column: 'Descrição',
@@ -183,7 +195,7 @@ const user_details = {
     access_created_at_column: 'Acesso criado em',
     revoke_access_title: 'Revogar acesso?',
     revoke_access_description:
-      'Isso revogará o acesso do aplicativo à conta deste usuário em todos os dispositivos. O usuário precisará autorizar novamente para restaurar o acesso.',
+      'Isso revogará o acesso do aplicativo à conta deste usuário em todos os dispositivos. O usuário precisará autorizar novamente para restaurar o acesso. Os tokens de acesso emitidos anteriormente podem permanecer válidos até expirarem.',
   },
   connections: {
     title: 'Conexão',

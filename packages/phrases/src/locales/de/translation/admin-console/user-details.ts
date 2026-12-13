@@ -75,8 +75,15 @@ const user_details = {
   },
   mfa: {
     field_name: 'Zwei-Faktor-Authentifizierung',
+    require_mfa: 'MFA-Einrichtung erforderlich',
+    require_mfa_description:
+      'Dieser Benutzer muss mindestens einen MFA-Faktor einrichten, bevor er die Anmeldung abschließen kann. Die Einrichtung kann nicht übersprungen werden.',
     field_description: 'Dieser Benutzer hat 2-Stufen-Authentifizierungsfaktoren aktiviert.',
     name_column: 'Zwei-Faktor',
+    implicit_factor_tip:
+      'Dieser Benutzer hat eine verifizierte E-Mail-Adresse oder Telefonnummer, daher zählt sie für die 2-Schritt-Verifizierung, ohne eingerichtet zu sein. Um nur Benutzer zu berücksichtigen, die sie eingerichtet haben, ändern Sie "2-Schritt-Verifizierung per E-Mail/SMS" auf der Seite für die Multi-Faktor-Authentifizierung.',
+    not_counted_factor_tip:
+      'Dieser Faktor zählt nicht für die 2-Schritt-Verifizierung, weil der Benutzer keine passende primäre E-Mail-Adresse oder Telefonnummer hat oder der Faktor auf der Seite für die Multi-Faktor-Authentifizierung deaktiviert ist. Sie können ihn entfernen.',
     field_description_empty:
       'Dieser Benutzer hat keine zweistufigen Authentifizierungsfaktoren aktiviert.',
     deletion_confirmation:
@@ -99,6 +106,11 @@ const user_details = {
     'Sind Sie sicher, dass Sie diesen Benutzer wieder aktivieren möchten? Dadurch werden alle Anmeldeversuche für diesen Benutzer ermöglicht.',
   reactivate_action: 'Aktivieren',
   user_reactivated: 'Benutzer wurde aktiviert.',
+  unlock_user: 'Benutzer entsperren',
+  unlock_user_reminder:
+    'Möchten Sie diesen Benutzer wirklich entsperren? Dadurch werden alle Sperren entfernt, die durch fehlgeschlagene Anmelde- und Sicherheitsüberprüfungsversuche entstanden sind. Entsperren Sie nur manuell, wenn Sie die Identität des Benutzers bestätigt und sichergestellt haben, dass keine unbefugten Zugriffsversuche vorliegen.',
+  unlock_action: 'Entsperren',
+  user_unlocked: 'Der Benutzer wurde entsperrt.',
   roles: {
     name_column: 'Benutzerrolle',
     description_column: 'Beschreibung',
@@ -186,7 +198,7 @@ const user_details = {
     access_created_at_column: 'Zugriff erstellt am',
     revoke_access_title: 'Zugriff widerrufen?',
     revoke_access_description:
-      'Dadurch wird der Zugriff der App auf das Konto dieses Benutzers auf allen Geräten widerrufen. Der Benutzer muss die App erneut autorisieren, um den Zugriff wiederherzustellen.',
+      'Dadurch wird der Zugriff der App auf das Konto dieses Benutzers auf allen Geräten widerrufen. Der Benutzer muss die App erneut autorisieren, um den Zugriff wiederherzustellen. Bereits ausgestellte Zugriffstokens können bis zu ihrem Ablauf gültig bleiben.',
   },
   connections: {
     title: 'Verbindung',

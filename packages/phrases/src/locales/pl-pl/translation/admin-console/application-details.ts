@@ -232,6 +232,8 @@ const application_details = {
     assign_title: 'Przypisz role między maszynami do {{name}}',
     assign_subtitle:
       'Aplikacje machine-to-machine muszą mieć role typu machine-to-machine, aby uzyskać dostęp do powiązanych zasobów API.',
+    assign_subtitle_with_union:
+      'Aplikacje maszyna-do-maszyny muszą posiadać role maszyna-do-maszyny, aby uzyskać dostęp do powiązanych zasobów API. Po przypisaniu wielu ról aplikacja otrzymuje połączone uprawnienia ze wszystkich z nich.',
     assign_role_field: 'Przypisz role między maszynami',
     role_search_placeholder: 'Wyszukaj według nazwy roli',
     added_text: '{{value, number}} dodane',
@@ -301,6 +303,13 @@ const application_details = {
     email_address: 'Adres e-mail',
     email_address_description: 'Użyj adresu e-mail jako identyfikatora nazwy',
   },
+  saml_idp_authentication: {
+    always_force_authn: 'Zawsze wymuszaj uwierzytelnienie',
+    always_force_authn_description:
+      'Wymagaj od użytkowników ponownego zalogowania się za każdym razem, gdy uzyskują dostęp do tej aplikacji, nawet jeśli już mają sesję Logto.',
+    always_force_authn_tip:
+      'Gdy jest włączony, Logto zawsze prosi użytkowników o ponowne zalogowanie się do tej aplikacji. Gdy jest wyłączony, istniejąca sesja Logto jest ponownie używana, chyba że dostawca usług zażąda świeżego uwierzytelnienia za pomocą ForceAuthn.',
+  },
   saml_encryption_config: {
     encrypt_assertion: 'Szyfruj oświadczenie SAML',
     encrypt_assertion_description: 'Włączając tę opcję, oświadczenie SAML zostanie zaszyfrowane.',
@@ -324,6 +333,9 @@ const application_details = {
     col_logto_claims: 'Wartość Logto',
     col_sp_claims: 'Nazwa wartości w Twojej aplikacji',
     add_button: 'Dodaj kolejne',
+    static_attributes_title: 'Atrybuty statyczne',
+    static_attributes_description:
+      'Dodaj stałe atrybuty wysyłane w każdym oświadczeniu SAML, np. stałe wartości wymagane przez Twoją aplikację.',
   },
   concurrent_device_limit,
 };

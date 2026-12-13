@@ -13,6 +13,10 @@ const enterprise_sso_details = {
   custom_branding_title: 'Wyświetlanie',
   custom_branding_description:
     'Dostosuj nazwę i logo wyświetlane w przepływie jednokrotnego logowania końcowych użytkowników. Przy braku wartości domyślne są używane.',
+  custom_branding_visibility_notice:
+    'Nazwa wyświetlana i logo są widoczne dla każdego, kto otworzy Twoją stronę logowania, chyba że w ustawieniach logowania wyłączono „Pokazuj nazwy i logo connectorów SSO przed dopasowaniem domeny e-mail”. Nie umieszczaj poufnych informacji.',
+  custom_branding_console_sso_visibility_notice:
+    'Nazwa wyświetlana i logo mogą być widoczne na stronie logowania Console przed dopasowaniem domeny e-mail. Nie umieszczaj poufnych informacji.',
   email_domain_field_name: 'Domena e-mail przedsiębiorstwa',
   email_domain_field_description:
     'Użytkownicy z tą domeną e-mail mogą używać SSO do uwierzytelniania. Proszę zweryfikować, czy domena należy do przedsiębiorstwa.',
@@ -121,6 +125,11 @@ const enterprise_sso_details = {
     'Konektor Entra ID (OIDC) nie zwraca zgłoszenia `email_verified`, co oznacza, że adresy e-mail z Azure nie są gwarantowane jako zweryfikowane. Domyślnie Logto nie będzie synchronizować niezweryfikowanych adresów e-mail z profilem użytkownika. Włącz tę opcję tylko wtedy, gdy ufasz wszystkim adresom e-mail w katalogu Entra ID.',
   trust_unverified_email_tip_oidc:
     'Konektor OIDC może nie zwracać roszczenia `email_verified`, co oznacza, że adresy e-mail z IdP nie są gwarantowane zweryfikowane. Domyślnie Logto nie będzie synchronizować niezweryfikowanych adresów e-mail z profilem użytkownika. Włącz tę opcję tylko, jeśli ufasz wszystkim adresom e-mail z IdP.',
+  disable_email_sync: 'Wyłącz synchronizację adresu e-mail',
+  disable_email_sync_label:
+    'Nie używaj adresu e-mail z IdP jako głównego adresu e-mail ani do łączenia kont',
+  disable_email_sync_tip:
+    'Asercje SAML nie zawierają stanu weryfikacji adresu e-mail. Po włączeniu atrybut e-mail zmapowany powyżej jest nadal odczytywany, ale Logto przechowuje go tylko w tożsamości SSO jako `unverifiedEmail`: nie jest zapisywany jako główny adres e-mail ani używany do połączenia z istniejącym kontem. Pierwsze logowanie tworzy nowe konto bez adresu e-mail lub zostaje odrzucone, jeśli rejestracja jest wyłączona.',
   offline_access: {
     label: 'Odśwież token dostępu',
     description:

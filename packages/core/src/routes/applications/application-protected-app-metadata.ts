@@ -1,9 +1,10 @@
-import { customDomainsGuard } from '@logto/schemas';
+import { customDomainsGuard, ManagementApiScope } from '@logto/schemas';
 import { z } from 'zod';
 
 import { protectedAppSignInCallbackUrl } from '#src/constants/index.js';
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import assertThat from '#src/utils/assert-that.js';
 
 import { type ManagementApiRouter, type RouterInitArgs } from '../types.js';
@@ -43,6 +44,7 @@ export default function applicationProtectedAppMetadataRoutes<T extends Manageme
 
   router.get(
     customDomainsPathname,
+    koaManagementApiPermission(ManagementApiScope.ReadApplications),
     koaGuard({
       params: z.object(params),
       status: [200, 400, 404, 501],
@@ -69,7 +71,9 @@ export default function applicationProtectedAppMetadataRoutes<T extends Manageme
     }),
     async (ctx, next) => {
       const { id } = ctx.guard.params;
-      const { domain } = ctx.guard.body;
+      // Hostnames are case-insensitive. Store in lowercase so the site config key and the
+      // redirect URIs match the request host the worker sees.
+      const domain = ctx.guard.body.domain.toLowerCase();
 
       const { protectedAppMetadata, oidcClientMetadata } = await findApplicationById(id);
       assertThat(protectedAppMetadata, 'application.protected_app_not_configured', 501);
@@ -120,12 +124,13 @@ export default function applicationProtectedAppMetadataRoutes<T extends Manageme
       status: [204, 404, 501],
     }),
     async (ctx, next) => {
-      const { id, domain } = ctx.guard.params;
+      const { id, domain: rawDomain } = ctx.guard.params;
 
       const { protectedAppMetadata, oidcClientMetadata } = await findApplicationById(id);
 
+      // Match case-insensitively, then use the stored value for every cleanup step below.
       const domainObject = protectedAppMetadata?.customDomains?.find(
-        ({ domain: domainName }) => domainName === domain
+        ({ domain: domainName }) => domainName.toLowerCase() === rawDomain.toLowerCase()
       );
 
       assertThat(
@@ -135,6 +140,8 @@ export default function applicationProtectedAppMetadataRoutes<T extends Manageme
           status: 404,
         })
       );
+
+      const { domain } = domainObject;
 
       // Remove domain from Cloudflare
       if (domainObject.cloudflareData?.id) {

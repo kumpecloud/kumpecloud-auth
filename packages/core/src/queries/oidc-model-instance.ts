@@ -1,19 +1,22 @@
-import type { Application, OidcModelInstance, OidcModelInstancePayload } from '@logto/schemas';
-import { Applications, OidcModelInstances } from '@logto/schemas';
+import type { Application, OidcModelInstance } from '@logto/schemas';
+import { Applications, CimdGrantClientSnapshots, OidcModelInstances } from '@logto/schemas';
+import { ConsoleLog } from '@logto/shared';
 import type { Nullable } from '@silverhand/essentials';
 import { conditional } from '@silverhand/essentials';
-import type { CommonQueryMethods, ValueExpression } from '@silverhand/slonik';
+import type { CommonQueryMethods, SqlSqlToken, ValueExpression } from '@silverhand/slonik';
 import { sql } from '@silverhand/slonik';
+import chalk from 'chalk';
 import { addSeconds, isBefore } from 'date-fns';
 
 import { buildInsertIntoWithPool } from '#src/database/insert-into.js';
-import { convertToIdentifiers, convertToTimestamp } from '#src/utils/sql.js';
+import { conditionalSql, convertToIdentifiers, convertToTimestamp } from '#src/utils/sql.js';
 
 export type WithConsumed<T> = T & { consumed?: boolean };
 export type QueryResult = Pick<OidcModelInstance, 'payload' | 'consumedAt'>;
 
 const { table, fields } = convertToIdentifiers(OidcModelInstances);
 const { table: applicationTable } = convertToIdentifiers(Applications);
+const cimdGrantClientSnapshots = convertToIdentifiers(CimdGrantClientSnapshots, true);
 
 export type ActiveGrantInstance = Pick<OidcModelInstance, 'id' | 'payload' | 'expiresAt'>;
 export type ActiveApplicationGrantInstance = ActiveGrantInstance & {
@@ -30,7 +33,14 @@ const sessionModelName = 'Session';
  */
 // Hard-code this value since 3 seconds is a reasonable number for concurrency and no need for further configuration
 const refreshTokenReuseInterval = 3;
-const revokeInstanceBatchSize = 1000;
+/** Bounds the rows each revocation statement deletes. */
+const revokeInstanceBatchSize = 2000;
+/** Safety valve so a revocation request stays bounded even for pathological instance counts. */
+const maxRevokeInstanceBatches = 1000;
+/** Fixed-length array to drive the bounded batch loop without a mutable counter. */
+const revokeInstanceBatchIterations = Array.from({ length: maxRevokeInstanceBatches });
+
+const consoleLog = new ConsoleLog(chalk.magenta('query'));
 
 const isConsumed = (modelName: string, consumedAt: Nullable<number>): boolean => {
   if (!consumedAt) {
@@ -81,8 +91,9 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
   };
 
   /**
-   * This function is designed to query by indexed JSONB fields (e.g. `uid` and `userCode`)
-   *  to leverage the expression index for better performance.
+   * Finds an instance by its `uid` or `userCode` payload key through the `payload_uid` /
+   * `payload_user_code` columns; under row-level security a `payload->>` comparison cannot use an
+   * index.
    *
    * @see findPayloadByUid
    * @see findPayloadByUserCode
@@ -94,8 +105,8 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
   ) => {
     const condition =
       field === 'uid'
-        ? sql`${fields.payload}->>'uid'=${value}`
-        : sql`${fields.payload}->>'userCode'=${value}`;
+        ? sql`${fields.payloadUid}=${value}`
+        : sql`${fields.payloadUserCode}=${value}`;
 
     // Fetch up to 2 matching records to detect duplicates without loading all of them.
     const results = await pool.any<QueryResult>(sql`
@@ -128,49 +139,21 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
     findPayloadByIndexedPayloadField(modelName, 'userCode', value);
 
   /**
-   * @deprecated
-   * This dynamic JSONB key query shape may prevent expression-index
-   *  usage with prepared generic plans. Keep it as a backup/reference path only.
-   *
-   * Use `findPayloadByUid` or `findPayloadByUserCode` instead for indexed queries.
+   * Resolves `true` only for the call that consumes a single-use instance, and `false` when it is
+   * already consumed or does not exist. A refresh token stays reusable within
+   * `refreshTokenReuseInterval`, so every call re-stamps it and resolves `true`.
    */
-  const findPayloadByPayloadField = async <
-    T extends ValueExpression,
-    Field extends keyof OidcModelInstancePayload,
-  >(
-    modelName: string,
-    field: Field,
-    value: T
-  ) => {
-    const results = await pool.any<QueryResult>(sql`
-      ${findByModel(modelName)}
-      and ${fields.payload}->>${field}=${value}
-    `);
-
-    // Rarely, duplicate UIDs can exist for different sessions.
-    // This query may throw `DataIntegrityError`.
-    // If that happens, delete all duplicates and return `null`.
-    if (results.length > 1) {
-      // Delete all duplicates.
-      await pool.query(sql`
-        delete from ${table}
-        where ${fields.modelName}=${modelName}
-          and ${fields.payload}->>${field}=${value}
-      `);
-      return;
-    }
-
-    // If there is only one record, return the result.
-    return results[0] ? convertResult(results[0], modelName) : undefined;
-  };
-
   const consumeInstanceById = async (modelName: string, id: string) => {
-    await pool.query(sql`
+    const isRefreshToken = modelName === 'RefreshToken';
+    const { rowCount } = await pool.query(sql`
       update ${table}
       set ${fields.consumedAt}=${convertToTimestamp()}
       where ${fields.modelName}=${modelName}
       and ${fields.id}=${id}
+      ${conditionalSql(!isRefreshToken, () => sql`and ${fields.consumedAt} is null`)}
     `);
+
+    return isRefreshToken || rowCount > 0;
   };
 
   const destroyInstanceById = async (modelName: string, id: string) => {
@@ -181,36 +164,56 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
     `);
   };
 
-  const revokeInstanceByGrantId = async (modelName: string, grantId: string) => {
-    // Keep deleting bounded batches until the revoke query no longer finds matches.
-    for (;;) {
-      // Revocation batches must run serially to keep each delete bounded.
-      // eslint-disable-next-line no-await-in-loop
+  /**
+   * Delete matching instances in bounded batches until none remain, so each statement's delete
+   * work stays bounded.
+   *
+   * @param target - Human-readable principal for the cap log, e.g. `accountId <userId>`.
+   * @param condition - Must compare a `payload_*` key column rather than `payload->>`: under
+   * row-level security only the column comparison can seek an index, so each batch reads just
+   * the matching rows.
+   */
+  const revokeInstancesInBatches = async (
+    modelName: string,
+    target: string,
+    condition: SqlSqlToken
+  ) => {
+    for (const _ of revokeInstanceBatchIterations) {
+      // eslint-disable-next-line no-await-in-loop -- revocation batches must run serially to keep each delete bounded
       const { rowCount } = await pool.query(sql`
         delete from ${table}
         where ${fields.id} in (
           select ${fields.id}
           from ${table}
           where ${fields.modelName}=${modelName}
-          and ${fields.payload} ? 'grantId'
-          and ${fields.payload}->>'grantId'=${grantId}
+          and ${condition}
           limit ${revokeInstanceBatchSize}
         )
       `);
 
-      if (rowCount === 0) {
+      if (!rowCount) {
         return;
       }
     }
+
+    consoleLog.error(
+      `Revoking ${modelName} instances for ${target} did not finish within ${maxRevokeInstanceBatches} batches; remaining instances are left for a retry.`
+    );
   };
 
-  const revokeInstanceByUserId = async (modelName: string, userId: string) => {
-    await pool.query(sql`
-      delete from ${table}
-      where ${fields.modelName}=${modelName}
-      and ${fields.payload}->>'accountId'=${userId}
-    `);
-  };
+  const revokeInstanceByGrantId = async (modelName: string, grantId: string) =>
+    revokeInstancesInBatches(
+      modelName,
+      `grantId ${grantId}`,
+      sql`${fields.payloadGrantId}=${grantId}`
+    );
+
+  const revokeInstanceByUserId = async (modelName: string, userId: string) =>
+    revokeInstancesInBatches(
+      modelName,
+      `accountId ${userId}`,
+      sql`${fields.payloadAccountId}=${userId}`
+    );
 
   const findUserActiveApplicationGrants = async (
     userId: string,
@@ -227,6 +230,10 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
     const oidcModelInstancePayload = sql.identifier([
       oidcModelInstanceAlias,
       OidcModelInstances.fields.payload,
+    ]);
+    const oidcModelInstancePayloadAccountId = sql.identifier([
+      oidcModelInstanceAlias,
+      OidcModelInstances.fields.payloadAccountId,
     ]);
     const oidcModelInstanceExpiresAt = sql.identifier([
       oidcModelInstanceAlias,
@@ -253,7 +260,7 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
       inner join ${applicationTable} as ${applicationTableIdentifier}
         on ${oidcModelInstancePayload}->>'clientId'=${applicationId}
       where ${oidcModelInstanceModelName}='Grant'
-        and ${oidcModelInstancePayload}->>'accountId'=${userId}
+        and ${oidcModelInstancePayloadAccountId}=${userId}
         ${
           applicationType
             ? sql`and ${applicationIsThirdParty}=${applicationType === 'thirdParty'}`
@@ -263,12 +270,47 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
     `);
   };
 
+  /**
+   * Active grants of CIMD (client ID metadata document) clients, shaped like the registered
+   * application grants. They are URL identities without an `applications` row, so
+   * `findUserActiveApplicationGrants` cannot see them; a grant is a CIMD grant exactly when a
+   * consent-time snapshot row exists for it, and the snapshot carries the approved display data.
+   *
+   * The identifier URL stands in for a missing name: `client_name` is optional in the metadata
+   * document, and the snapshot write normalizes an empty one to null.
+   */
+  const findUserActiveCimdGrants = async (userId: string) => {
+    /** The snapshot table also has a `tenant_id` column, so this side of the join must qualify. */
+    const oidcModelInstanceTenantId = sql.identifier([
+      OidcModelInstances.table,
+      OidcModelInstances.fields.tenantId,
+    ]);
+
+    return pool.any<ActiveApplicationGrantInstance>(sql`
+      select ${fields.id}, ${fields.payload}, ${fields.expiresAt},
+        json_build_object(
+          'id', ${cimdGrantClientSnapshots.fields.clientId},
+          'name', coalesce(
+            ${cimdGrantClientSnapshots.fields.name},
+            ${cimdGrantClientSnapshots.fields.clientId}
+          )
+        ) as application
+      from ${table}
+      inner join ${cimdGrantClientSnapshots.table}
+        on ${cimdGrantClientSnapshots.fields.tenantId}=${oidcModelInstanceTenantId}
+        and ${cimdGrantClientSnapshots.fields.grantId}=${fields.id}
+      where ${fields.modelName}='Grant'
+        and ${fields.payloadAccountId}=${userId}
+        and ${fields.expiresAt} > ${convertToTimestamp()}
+    `);
+  };
+
   const findUserActiveGrantsByClientId = async (userId: string, clientId: string) => {
     return pool.any<ActiveGrantInstance>(sql`
       select ${fields.id}, ${fields.payload}, ${fields.expiresAt}
       from ${table}
       where ${fields.modelName}='Grant'
-        and ${fields.payload}->>'accountId'=${userId}
+        and ${fields.payloadAccountId}=${userId}
         and ${fields.payload}->>'clientId'=${clientId}
         and ${fields.expiresAt} > ${convertToTimestamp()}
     `);
@@ -281,7 +323,7 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
       select ${fields.payload} ->> 'uid' as "sessionUid"
       from ${table}
       where ${fields.modelName} = ${sessionModelName}
-        and ${fields.payload} ->> 'accountId' = ${accountId}
+        and ${fields.payloadAccountId} = ${accountId}
         and ${fields.expiresAt} > ${convertToTimestamp()}
         and exists (
           select 1
@@ -295,7 +337,6 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
   return {
     upsertInstance,
     findPayloadById,
-    findPayloadByPayloadField,
     findPayloadByUid,
     findPayloadByUserCode,
     consumeInstanceById,
@@ -303,6 +344,7 @@ export const createOidcModelInstanceQueries = (pool: CommonQueryMethods) => {
     revokeInstanceByGrantId,
     revokeInstanceByUserId,
     findUserActiveApplicationGrants,
+    findUserActiveCimdGrants,
     findUserActiveGrantsByClientId,
     findUserActiveSessionUidByGrantId,
   };

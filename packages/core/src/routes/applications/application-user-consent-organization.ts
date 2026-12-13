@@ -1,9 +1,11 @@
-import { Organizations } from '@logto/schemas';
+import { ManagementApiScope, Organizations } from '@logto/schemas';
 import { z } from 'zod';
 
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 
+import { organizationResponseGuard } from '../organization/guards.js';
 import { type ManagementApiRouter, type RouterInitArgs } from '../types.js';
 
 export default function applicationUserConsentOrganizationRoutes<T extends ManagementApiRouter>(
@@ -13,6 +15,7 @@ export default function applicationUserConsentOrganizationRoutes<T extends Manag
       queries: { applications, users },
       libraries: {
         applications: {
+          getApplicationEnabledOrganizationConsentScopes,
           validateThirdPartyApplicationById,
           validateUserConsentOrganizationMembership,
         },
@@ -38,11 +41,12 @@ export default function applicationUserConsentOrganizationRoutes<T extends Manag
 
   router.get(
     pathname,
+    koaManagementApiPermission(ManagementApiScope.ReadApplications),
     koaPagination(),
     koaGuard({
       params: z.object(params),
       response: z.object({
-        organizations: Organizations.guard.array(),
+        organizations: organizationResponseGuard.array(),
       }),
       status: [200, 404, 422],
     }),
@@ -79,7 +83,17 @@ export default function applicationUserConsentOrganizationRoutes<T extends Manag
       // Assert that user is a member of all organizations
       await validateUserConsentOrganizationMembership(userId, organizationIds);
 
-      await applications.userConsentOrganizations.replace(id, userId, organizationIds);
+      const defaultScopes =
+        organizationIds.length > 0
+          ? await getApplicationEnabledOrganizationConsentScopes(id)
+          : { resourceScopes: {}, organizationScopes: [] };
+
+      await applications.userConsentOrganizations.replace(
+        id,
+        userId,
+        organizationIds,
+        defaultScopes
+      );
 
       ctx.status = 204;
       return next();
@@ -100,11 +114,16 @@ export default function applicationUserConsentOrganizationRoutes<T extends Manag
       // Assert that user is a member of all organizations
       await validateUserConsentOrganizationMembership(userId, organizationIds);
 
+      const { resourceScopes, organizationScopes } =
+        await getApplicationEnabledOrganizationConsentScopes(id);
+
       await applications.userConsentOrganizations.insert(
         ...organizationIds.map((organizationId) => ({
           applicationId: id,
           userId,
           organizationId,
+          resourceScopes,
+          organizationScopes,
         }))
       );
 

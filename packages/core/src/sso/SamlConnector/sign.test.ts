@@ -1,0 +1,176 @@
+import { generateKeyPairAndCertificate } from '#src/libraries/saml-application/utils.js';
+
+import { SsoConnectorErrorCodes } from '../types/error.js';
+import { SamlAuthnRequestSignatureAlgorithm } from '../types/saml.js';
+
+import SamlConnector from './index.js';
+
+// Each generation is a slow synchronous RSA-4096 keygen, and no case here needs fresh keys.
+const idp = await generateKeyPairAndCertificate(1);
+const sp = await generateKeyPairAndCertificate(1);
+
+// Minimal IdP metadata with a redirect SSO endpoint and a signing cert. Pass a namespace `prefix`
+// (e.g. `md`, `saml-md`) to exercise prefixed elements; default is the un-prefixed default namespace.
+const buildIdpMetadataXml = (cert: string, prefix = '') => {
+  const body = cert
+    .replace('-----BEGIN CERTIFICATE-----', '')
+    .replace('-----END CERTIFICATE-----', '')
+    .replaceAll(/\s/g, '');
+  const tag = prefix ? `${prefix}:` : '';
+  const namespace = prefix
+    ? `xmlns:${prefix}="urn:oasis:names:tc:SAML:2.0:metadata"`
+    : 'xmlns="urn:oasis:names:tc:SAML:2.0:metadata"';
+  return `<?xml version="1.0"?>
+<${tag}EntityDescriptor ${namespace} entityID="https://idp.example.com">
+  <${tag}IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <${tag}KeyDescriptor use="signing"><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><X509Data><X509Certificate>${body}</X509Certificate></X509Data></KeyInfo></${tag}KeyDescriptor>
+    <${tag}SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso"/>
+  </${tag}IDPSSODescriptor>
+</${tag}EntityDescriptor>`;
+};
+
+describe('SamlConnector signed AuthnRequest', () => {
+  const endpoint = new URL('https://logto.example.com');
+
+  it('omits Signature when signAuthnRequest is off', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-1', {
+      metadata: buildIdpMetadataXml(idp.certificate),
+    });
+    const url = await connector.getSingleSignOnUrl('relay-1');
+    expect(url).not.toContain('Signature=');
+  });
+
+  it('signs when enabled and a credential is set', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-2', {
+      metadata: buildIdpMetadataXml(idp.certificate),
+      signAuthnRequest: true,
+      requestSignatureAlgorithm: SamlAuthnRequestSignatureAlgorithm.RsaSha256,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-2');
+    expect(url).toContain('Signature=');
+    expect(url).toContain('SigAlg=');
+  });
+
+  it('throws (fail-closed) when enabled with no credential', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-3', {
+      metadata: buildIdpMetadataXml(idp.certificate),
+      signAuthnRequest: true,
+    });
+    await expect(connector.getSingleSignOnUrl('relay-3')).rejects.toMatchObject({
+      data: { ssoErrorCode: SsoConnectorErrorCodes.InvalidConfig },
+    });
+  });
+
+  it('stays unsigned when off despite metadata wanting it', async () => {
+    // Regression: samlify throws ERR_METADATA_CONFLICT / "not private key" if the IdP advertises
+    // WantAuthnRequestsSigned="true" while we send unsigned. Our flag drives both sides, so an
+    // off connector yields a clean unsigned request regardless of the metadata.
+    const metadata = buildIdpMetadataXml(idp.certificate).replace(
+      '<IDPSSODescriptor',
+      '<IDPSSODescriptor WantAuthnRequestsSigned="true"'
+    );
+    const connector = new SamlConnector(endpoint, 'conn-4', { metadata });
+    const url = await connector.getSingleSignOnUrl('relay-4');
+    expect(url).not.toContain('Signature=');
+  });
+
+  it('signs on the manual-config path (no metadata XML)', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-5', {
+      entityId: 'https://idp.example.com',
+      signInEndpoint: 'https://idp.example.com/sso',
+      x509Certificate: idp.certificate,
+      signAuthnRequest: true,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-5');
+    expect(url).toContain('Signature=');
+  });
+
+  it('uses the configured RSA-SHA512 algorithm', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-6', {
+      metadata: buildIdpMetadataXml(idp.certificate),
+      signAuthnRequest: true,
+      requestSignatureAlgorithm: SamlAuthnRequestSignatureAlgorithm.RsaSha512,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-6');
+    expect(url).toContain('rsa-sha512');
+  });
+
+  it('defaults to RSA-SHA256 when no algorithm is configured', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-7', {
+      metadata: buildIdpMetadataXml(idp.certificate),
+      signAuthnRequest: true,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-7');
+    expect(url).toContain('rsa-sha256');
+  });
+
+  it('rewrites WantAuthnRequestsSigned="false" when enabled', async () => {
+    const metadata = buildIdpMetadataXml(idp.certificate).replace(
+      '<IDPSSODescriptor',
+      '<IDPSSODescriptor WantAuthnRequestsSigned="false"'
+    );
+    const connector = new SamlConnector(endpoint, 'conn-8', {
+      metadata,
+      signAuthnRequest: true,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-8');
+    expect(url).toContain('Signature=');
+  });
+
+  it('throws when enabled and metadata has no IDPSSODescriptor', async () => {
+    const metadata =
+      '<?xml version="1.0"?><EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com"></EntityDescriptor>';
+    const connector = new SamlConnector(endpoint, 'conn-9', {
+      metadata,
+      signAuthnRequest: true,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    await expect(connector.getSingleSignOnUrl('relay-9')).rejects.toThrow();
+  });
+
+  it('signs when the IdP metadata uses a hyphenated namespace prefix', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-11', {
+      metadata: buildIdpMetadataXml(idp.certificate, 'saml-md'),
+      signAuthnRequest: true,
+    });
+    connector.setServiceProviderSigningCredential({
+      privateKey: sp.privateKey,
+      certificate: sp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-11');
+    expect(url).toContain('Signature=');
+  });
+
+  it('stays unsigned on the manual-config path when off', async () => {
+    const connector = new SamlConnector(endpoint, 'conn-12', {
+      entityId: 'https://idp.example.com',
+      signInEndpoint: 'https://idp.example.com/sso',
+      x509Certificate: idp.certificate,
+    });
+    const url = await connector.getSingleSignOnUrl('relay-12');
+    expect(url).not.toContain('Signature=');
+  });
+});

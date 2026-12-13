@@ -4,6 +4,7 @@ import {
 } from '@logto/cli/lib/commands/database/utils.js';
 import {
   LogtoOidcConfigKey,
+  ManagementApiScope,
   adminConsoleDataGuard,
   oidcConfigKeysResponseGuard,
   SupportedSigningKeyAlgorithm,
@@ -15,13 +16,16 @@ import { z } from 'zod';
 import { EnvSet } from '#src/env-set/index.js';
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import defaults from '#src/oidc/defaults.js';
 import { getConsoleLogFromContext } from '#src/utils/console.js';
 
 import type { ManagementApiRouter, RouterInitArgs } from '../types.js';
 
-import idTokenRoutes from './id-token.js';
+import logtoConfigActionRoutes from './action.js';
 import amemberSyncRoutes from './amember-sync.js';
+import logtoConfigCimdRoutes from './cimd.js';
+import idTokenRoutes from './id-token.js';
 import logtoConfigJwtCustomizerRoutes from './jwt-customizer.js';
 
 /**
@@ -29,7 +33,7 @@ import logtoConfigJwtCustomizerRoutes from './jwt-customizer.js';
  */
 const getOidcConfigKeyDatabaseColumnName = (
   key: LogtoOidcConfigKeyType
-): Exclude<LogtoOidcConfigKey, LogtoOidcConfigKey.Session> =>
+): LogtoOidcConfigKey.PrivateKeys | LogtoOidcConfigKey.CookieKeys =>
   key === LogtoOidcConfigKeyType.PrivateKeys
     ? LogtoOidcConfigKey.PrivateKeys
     : LogtoOidcConfigKey.CookieKeys;
@@ -47,6 +51,7 @@ export default function logtoConfigRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/configs/admin-console',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({ response: adminConsoleDataGuard, status: [200, 404] }),
     async (ctx, next) => {
       const { value } = await getAdminConsoleConfig();
@@ -73,6 +78,7 @@ export default function logtoConfigRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/configs/oidc/session',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({
       response: oidcSessionConfigResponseGuard,
       status: [200],
@@ -119,6 +125,7 @@ export default function logtoConfigRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/configs/oidc/:keyType',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({
       params: z.object({
         keyType: z.nativeEnum(LogtoOidcConfigKeyType),
@@ -229,7 +236,8 @@ export default function logtoConfigRoutes<T extends ManagementApiRouter>(
   );
 
   logtoConfigJwtCustomizerRoutes(router, tenant);
-
   idTokenRoutes(router, tenant);
   amemberSyncRoutes(router, tenant);
+  logtoConfigActionRoutes(router, tenant);
+  logtoConfigCimdRoutes(router, tenant);
 }

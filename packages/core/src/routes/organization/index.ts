@@ -1,4 +1,5 @@
 import {
+  ManagementApiScope,
   type OrganizationWithFeatured,
   Organizations,
   ProductEvent,
@@ -8,6 +9,7 @@ import { yes } from '@silverhand/essentials';
 import { z } from 'zod';
 
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 import { koaQuotaGuard, koaReportSubscriptionUpdates } from '#src/middleware/koa-quota-guard.js';
 import SchemaRouter from '#src/utils/SchemaRouter.js';
@@ -20,6 +22,7 @@ import organizationScopeRoutes from '../organization-scope/index.js';
 import { type ManagementApiRouter, type RouterInitArgs } from '../types.js';
 
 import applicationRoutes from './application/index.js';
+import { organizationResponseGuard } from './guards.js';
 import jitRoutes from './jit/index.js';
 import userRoutes from './user/index.js';
 import { errorHandler } from './utils.js';
@@ -58,6 +61,13 @@ export default function organizationRoutes<T extends ManagementApiRouter>(
     searchFields: ['name'],
     disabled: { get: true },
     idLength: 12,
+    entityGuard: organizationResponseGuard,
+    permissions: {
+      post: ManagementApiScope.CreateOrganizations,
+      getById: ManagementApiScope.ReadOrganizations,
+      patchById: ManagementApiScope.UpdateOrganizations,
+      deleteById: ManagementApiScope.DeleteOrganizations,
+    },
     hooks: {
       afterInsert: async (ctx) => {
         captureEvent({ tenantId, request: ctx.req }, ProductEvent.OrganizationCreated);
@@ -70,11 +80,16 @@ export default function organizationRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/',
+    koaManagementApiPermission(ManagementApiScope.ReadOrganizations),
     koaPagination(),
     koaGuard({
-      query: z.object({ q: z.string().optional(), showFeatured: z.string().optional() }),
+      query: z.object({
+        q: z.string().optional(),
+        showFeatured: z.string().optional(),
+        jitEmailDomain: z.string().min(1).optional(),
+      }),
       response: (
-        Organizations.guard.merge(
+        organizationResponseGuard.merge(
           // For `showFeatured` query
           z
             .object({
@@ -90,7 +105,13 @@ export default function organizationRoutes<T extends ManagementApiRouter>(
       const { query } = ctx.guard;
       const search = parseSearchOptions(['id', 'name'], query);
       const { limit, offset } = ctx.pagination;
-      const [count, entities] = await organizations.findAll(limit, offset, search);
+      const [count, entities] = query.jitEmailDomain
+        ? await organizations.jit.emailDomains.findOrganizations(
+            query.jitEmailDomain,
+            { limit, offset },
+            search
+          )
+        : await organizations.findAll(limit, offset, search);
 
       ctx.pagination.totalCount = count;
       ctx.body = yes(query.showFeatured)

@@ -234,6 +234,8 @@ const application_details = {
     assign_title: 'Atribuir funções de máquina para máquina a {{name}}',
     assign_subtitle:
       'Aplicativos máquina-a-máquina devem ter tipos de funções máquina-a-máquina para acessar recursos de API relacionados.',
+    assign_subtitle_with_union:
+      'Aplicativos máquina para máquina devem ter funções máquina para máquina para acessar recursos de API relacionados. Quando várias funções são atribuídas, o aplicativo recebe as permissões combinadas de todas elas.',
     assign_role_field: 'Atribuir funções de máquina para máquina',
     role_search_placeholder: 'Pesquisar pelo nome da função',
     added_text: '{{value, number}} adicionados',
@@ -303,6 +305,13 @@ const application_details = {
     email_address: 'Endereço de e-mail',
     email_address_description: 'Use o endereço de e-mail como Name ID',
   },
+  saml_idp_authentication: {
+    always_force_authn: 'Sempre forçar autenticação',
+    always_force_authn_description:
+      'Exigir que os usuários façam login novamente a cada vez que acessarem este aplicativo, mesmo que já tenham uma sessão Logto.',
+    always_force_authn_tip:
+      'Quando ativado, o Logto sempre pede aos usuários que façam login novamente para este aplicativo. Quando desativado, uma sessão Logto existente é reutilizada a menos que o provedor de serviços solicite autenticação nova com ForceAuthn.',
+  },
   saml_encryption_config: {
     encrypt_assertion: 'Criptografar asserção SAML',
     encrypt_assertion_description: 'Ao habilitar esta opção, a asserção SAML será criptografada.',
@@ -326,6 +335,9 @@ const application_details = {
     col_logto_claims: 'Valor do Logto',
     col_sp_claims: 'Nome do valor da sua aplicação',
     add_button: 'Adicionar outro',
+    static_attributes_title: 'Atributos estáticos',
+    static_attributes_description:
+      'Adicione atributos fixos enviados em todas as asserções SAML, como valores constantes exigidos pelo seu aplicativo.',
   },
   concurrent_device_limit,
 };

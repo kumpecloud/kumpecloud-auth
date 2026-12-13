@@ -36,8 +36,11 @@ const action = {
   single_sign_on: 'Single Sign-On',
   authorize: 'Authorize',
   use_another_account: 'Use another account',
+  sign_in_with_another_account: 'Sign in with another account',
   back_to_current_account: 'Back to current account',
   done: 'Done',
+  close: 'Close',
+  clear: 'Clear',
 };
 
 export default Object.freeze(action);

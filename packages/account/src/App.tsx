@@ -1,16 +1,16 @@
 import LogtoSignature from '@experience/shared/components/LogtoSignature';
-import { LogtoProvider, ReservedScope, useLogto, UserScope } from '@logto/react';
+import { ReservedScope, UserScope } from '@logto/core-kit';
+import { LogtoProvider, useLogto } from '@logto/react';
 import { accountCenterApplicationId, SignInIdentifier } from '@logto/schemas';
 import classNames from 'classnames';
 import { useContext, useMemo } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
 import AppBoundary from '@ac/Providers/AppBoundary';
 import LoadingContextProvider from '@ac/Providers/LoadingContextProvider';
 import MobileTabNav from '@ac/components/MobileTabNav';
 import PageHeader from '@ac/components/PageHeader';
 import Sidebar from '@ac/components/Sidebar';
-import { buildAccountNavItems } from '@ac/components/account-nav-items';
 import { layoutClassNames } from '@ac/constants/layout';
 
 import styles from './App.module.scss';
@@ -47,7 +47,6 @@ import {
   socialSuccessRoute,
   socialCallbackRoutePrefix,
   socialRoutePrefix,
-  verifiedActionRoute,
 } from './constants/routes';
 import initI18n from './i18n/init';
 import BackupCodeBinding from './pages/BackupCodeBinding';
@@ -63,35 +62,36 @@ import Security from './pages/Security';
 import Sessions from './pages/Sessions';
 import SocialCallback from './pages/SocialCallback';
 import SocialFlow from './pages/SocialFlow';
+import StepUpFailure from './pages/StepUpFailure';
 import TotpBinding from './pages/TotpBinding';
 import UpdateSuccess from './pages/UpdateSuccess';
 import Username from './pages/Username';
-import VerifiedAction from './pages/VerifiedAction';
 import { useAuthRedirect } from './use-auth-redirect';
 import { accountCenterBasePath, handleAccountCenterRoute } from './utils/account-center-route';
+import { getAccountTabSettings } from './utils/account-tabs';
 import {
-  hasVisibleProfilePage,
-  hasVisibleSecuritySection,
-  hasVisibleSessionsPage,
-} from './utils/security-page';
+  discardPendingStepUpOnBackForwardRestore,
+  handlePendingStepUpOnPageLoad,
+} from './utils/step-up';
 import '@experience/shared/scss/normalized.scss';
 import './scss/normalized.scss';
 
+// Runs before the route restoration, which rewrites the callback URL it inspects.
+const stepUpFailure = handlePendingStepUpOnPageLoad(window.location);
 handleAccountCenterRoute();
 void initI18n();
+discardPendingStepUpOnBackForwardRestore();
 
 export const Main = () => {
   const params = new URLSearchParams(window.location.search);
   const { pathname } = window.location;
+  const isAccountRoot =
+    pathname === accountCenterBasePath || pathname === `${accountCenterBasePath}/`;
   const isSocialCallback = pathname.startsWith(
     `${accountCenterBasePath}${socialCallbackRoutePrefix}/`
   );
-  const isAuthCallback =
-    Boolean(params.get('code')) &&
-    (pathname === accountCenterBasePath || pathname === `${accountCenterBasePath}/`);
-  const isSilentAuthFailed =
-    params.get('error') === 'login_required' &&
-    (pathname === accountCenterBasePath || pathname === `${accountCenterBasePath}/`);
+  const isAuthCallback = Boolean(params.get('code')) && isAccountRoot;
+  const isSilentAuthFailed = params.get('error') === 'login_required' && isAccountRoot;
   const isInCallback = isSocialCallback || isAuthCallback;
   const { isAuthenticated, isLoading } = useLogto();
   const {
@@ -103,7 +103,7 @@ export const Main = () => {
   } = useContext(PageContext);
   const isInitialAuthLoading = !isAuthenticated && isLoading;
 
-  useAuthRedirect({ isInCallback, isSilentAuthFailed });
+  useAuthRedirect({ isInCallback: isInCallback || isAccountRoot, isSilentAuthFailed });
 
   if (isSocialCallback) {
     return (
@@ -117,7 +117,7 @@ export const Main = () => {
     return <Callback />;
   }
 
-  if (isInitialAuthLoading || isLoadingExperience || isLoadingUserInfo) {
+  if (isLoadingExperience || (!isAccountRoot && (isInitialAuthLoading || isLoadingUserInfo))) {
     return <GlobalLoading />;
   }
 
@@ -130,13 +130,33 @@ export const Main = () => {
     );
   }
 
+  const {
+    hasProfile,
+    hasSecurity,
+    hasSessions,
+    navItems: accountNavItems,
+  } = getAccountTabSettings({
+    accountCenterSettings,
+    experienceSettings,
+  });
+
+  if (isAccountRoot) {
+    const [firstAvailableNavItem] = accountNavItems;
+
+    if (!firstAvailableNavItem) {
+      return (
+        <Routes>
+          <Route path="*" element={<Home />} />
+        </Routes>
+      );
+    }
+
+    return <Navigate replace to={firstAvailableNavItem.to} />;
+  }
+
   if (!userInfo) {
     return <GlobalLoading />;
   }
-
-  const showsSecurityPage = hasVisibleSecuritySection(accountCenterSettings, experienceSettings);
-  const showsSessionsPage = hasVisibleSessionsPage(accountCenterSettings);
-  const showsProfilePage = hasVisibleProfilePage(accountCenterSettings, experienceSettings);
 
   return (
     <Routes>
@@ -178,7 +198,6 @@ export const Main = () => {
       <Route path={backupCodesManageRoute} element={<BackupCodeView />} />
       <Route path={passkeyAddRoute} element={<PasskeyBinding />} />
       <Route path={passkeyManageRoute} element={<PasskeyView />} />
-      <Route path={verifiedActionRoute} element={<VerifiedAction />} />
       <Route path={`${socialRoutePrefix}/:connectorId`} element={<SocialFlow mode="add" />} />
       <Route
         path={`${socialRoutePrefix}/:connectorId/change`}
@@ -188,36 +207,26 @@ export const Main = () => {
         path={`${socialRoutePrefix}/:connectorId/remove`}
         element={<SocialFlow mode="remove" />}
       />
-      {showsSecurityPage && <Route path={securityRoute} element={<Security />} />}
-      {showsSessionsPage && <Route path={sessionsRoute} element={<Sessions />} />}
-      {showsProfilePage && <Route path={profileRoute} element={<Profile />} />}
+      {hasSecurity && <Route path={securityRoute} element={<Security />} />}
+      {hasSessions && <Route path={sessionsRoute} element={<Sessions />} />}
+      {hasProfile && <Route path={profileRoute} element={<Profile />} />}
       <Route index element={<Home />} />
       <Route path="*" element={<Home />} />
     </Routes>
   );
 };
 
-// eslint-disable-next-line complexity
 const Layout = () => {
-  const { accountCenterSettings, experienceSettings, theme, platform } = useContext(PageContext);
-  const hideLogtoBranding = experienceSettings?.hideLogtoBranding === true;
+  const { accountCenterSettings, experienceSettings, isLoadingExperience, theme, platform } =
+    useContext(PageContext);
+  // Hide while settings load, since `hideLogtoBranding` is unknown until then
+  const hideLogtoBranding = isLoadingExperience || experienceSettings?.hideLogtoBranding === true;
   const { pathname } = useLocation();
-  const showsSecurityPage = hasVisibleSecuritySection(accountCenterSettings, experienceSettings);
-  const showsSessionsPage = hasVisibleSessionsPage(accountCenterSettings);
-  const showsProfilePage = hasVisibleProfilePage(accountCenterSettings, experienceSettings);
-  const isFullPage =
-    (pathname === securityRoute && showsSecurityPage) ||
-    (pathname === sessionsRoute && showsSessionsPage) ||
-    (pathname === profileRoute && showsProfilePage);
   const accountNavItems = useMemo(
-    () =>
-      buildAccountNavItems({
-        hasProfile: showsProfilePage,
-        hasSecurity: showsSecurityPage,
-        hasSessions: showsSessionsPage,
-      }),
-    [showsProfilePage, showsSecurityPage, showsSessionsPage]
+    () => getAccountTabSettings({ accountCenterSettings, experienceSettings }).navItems,
+    [accountCenterSettings, experienceSettings]
   );
+  const isFullPage = accountNavItems.some(({ to }) => to === pathname);
   const showsMultiPageNav = isFullPage && accountNavItems.length > 1;
   const showsMobileTabNav = platform === 'mobile' && showsMultiPageNav;
   const showsSidebar = platform !== 'mobile' && showsMultiPageNav;
@@ -259,7 +268,7 @@ const Layout = () => {
             >
               <ErrorBoundary>
                 <LogtoErrorBoundary>
-                  <Main />
+                  {stepUpFailure ? <StepUpFailure failure={stepUpFailure} /> : <Main />}
                 </LogtoErrorBoundary>
               </ErrorBoundary>
               {!isFullPage && !hideLogtoBranding && (
@@ -292,6 +301,8 @@ const App = () => (
           UserScope.Identities,
           UserScope.CustomData,
           UserScope.Sessions,
+          UserScope.TrustedDevices,
+          UserScope.PersonalAccessTokens,
         ],
       }}
     >

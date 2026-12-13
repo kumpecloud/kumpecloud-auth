@@ -212,6 +212,8 @@ const application_details = {
     deleted: '成功从此用户中移除 {{name}}。',
     assign_title: '将机器对机器角色分配给 {{name}}',
     assign_subtitle: '机器对机器应用必须拥有机器对机器类型的角色，才能访问相关的 API 资源。',
+    assign_subtitle_with_union:
+      '机器对机器应用必须拥有机器对机器角色，才能访问相关的 API 资源。当分配了多个角色时，应用将获得所有这些角色的权限并集。',
     assign_role_field: '分配机器对机器角色',
     role_search_placeholder: '按角色名称搜索',
     added_text: '{{value, number}}个已添加',
@@ -278,6 +280,13 @@ const application_details = {
     email_address: '电子邮件地址',
     email_address_description: '使用电子邮件地址作为名称 ID',
   },
+  saml_idp_authentication: {
+    always_force_authn: '总是强制认证',
+    always_force_authn_description:
+      '要求用户每次访问此应用时重新登录，即使他们已经有一个 Logto 会话。',
+    always_force_authn_tip:
+      '启用后，Logto 总是要求用户为此应用重新登录。禁用时，除非服务提供者请求新的认证（使用 ForceAuthn），否则将重用现有的 Logto 会话。',
+  },
   saml_encryption_config: {
     encrypt_assertion: '加密 SAML 断言',
     encrypt_assertion_description: '启用此选项后，SAML 断言将被加密。',
@@ -298,6 +307,9 @@ const application_details = {
     col_logto_claims: 'Logto 的值',
     col_sp_claims: '你应用中的值名称',
     add_button: '添加另一个',
+    static_attributes_title: '静态属性',
+    static_attributes_description:
+      '添加在每个 SAML 断言中发送的固定属性，例如你的应用程序需要的常量值。',
   },
   concurrent_device_limit,
 };

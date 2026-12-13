@@ -1,88 +1,26 @@
-import { assert, conditional, trySafe } from '@silverhand/essentials';
+import { appInsights } from '@logto/app-insights/node';
+import { createPoolWithRetry } from '@logto/cli/lib/pool-retry.js';
+import { ConsoleLog } from '@logto/shared';
+import { assert, conditional } from '@silverhand/essentials';
 import {
+  type ClientConfigurationInput,
   createMockPool,
   createMockQueryResult,
   createPool,
-  sql,
   parseDsn,
   createInterceptorsPreset,
-  type DatabasePool,
 } from '@silverhand/slonik';
-import pRetry, { AbortError } from 'p-retry';
+import chalk from 'chalk';
 
-const databaseConnectionRetries = 5;
-const transientConnectionErrorCodes = new Set([
-  'ETIMEDOUT',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EHOSTUNREACH',
-  'EPIPE',
-]);
+const consoleLog = new ConsoleLog(chalk.magenta('db-pool'));
 
-type PoolLike = Pick<DatabasePool, 'query' | 'end'>;
+const onPoolError: ClientConfigurationInput['onPoolError'] = ({ message }) => {
+  // The original error references the database client, which holds connection details.
+  const error = new Error(`Idle database connection failed: ${message}`);
 
-const isErrorWithConnectionMetadata = (
-  error: unknown
-): error is {
-  code?: string;
-  message?: string;
-} => typeof error === 'object' && error !== null;
-
-export const ensurePoolReady = async <T extends PoolLike>(pool: T) => {
-  await pool.query(sql`select 1`);
-  return pool;
+  consoleLog.error(error.message);
+  void appInsights.trackException(error);
 };
-
-export const isTransientConnectionError = (error?: unknown) => {
-  if (!isErrorWithConnectionMetadata(error)) {
-    return false;
-  }
-
-  const { code, message } = error;
-
-  if (typeof code === 'string' && transientConnectionErrorCodes.has(code)) {
-    return true;
-  }
-
-  return typeof message === 'string' && message.toLowerCase().includes('timeout');
-};
-
-export const createPoolWithRetry = async <T extends PoolLike>(
-  factory: () => Promise<T> | T,
-  retries = databaseConnectionRetries
-) =>
-  pRetry(
-    async () => {
-      const pool = await (async () => {
-        try {
-          return await factory();
-        } catch (error: unknown) {
-          if (!isTransientConnectionError(error)) {
-            throw new AbortError(error instanceof Error ? error : new Error(String(error)));
-          }
-
-          throw error;
-        }
-      })();
-
-      try {
-        return await ensurePoolReady(pool);
-      } catch (error: unknown) {
-        await trySafe(pool.end());
-
-        if (!isTransientConnectionError(error)) {
-          throw new AbortError(error instanceof Error ? error : new Error(String(error)));
-        }
-
-        throw error;
-      }
-    },
-    {
-      retries,
-      minTimeout: 500,
-      maxTimeout: 5000,
-    }
-  );
 
 const createPoolByEnv = async (
   databaseDsn: string,
@@ -102,6 +40,7 @@ const createPoolByEnv = async (
     interceptors: createInterceptorsPreset(),
     maximumPoolSize: poolSize,
     connectionTimeout,
+    onPoolError,
     ...conditional(statementTimeout !== undefined && { statementTimeout }),
   };
 

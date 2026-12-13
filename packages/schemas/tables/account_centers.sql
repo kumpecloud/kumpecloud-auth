@@ -1,5 +1,5 @@
 create table account_centers (
-  tenant_id varchar(21) not null
+  tenant_id varchar(64) not null
     references tenants (id) on update cascade on delete cascade,
   id varchar(21) not null,
   /** The whole feature can be disabled */
@@ -10,10 +10,12 @@ create table account_centers (
   /** URL for custom account deletion endpoint */
   delete_account_url varchar(2048),
   /** User-defined custom CSS for the account center */
-  custom_css text,
+  custom_css text /* @capability code */,
   /** Ordered list of custom profile fields to show in the prebuilt account center */
   profile_fields jsonb /* @use AccountCenterProfileFields */,
   /** When enabled, users without a custom avatar use their Gravatar image based on primary email */
   gravatar_enabled boolean not null default false,
+  /** How recent a user's authentication must be for the Account API to allow sensitive operations */
+  maximum_authentication_age_in_seconds integer not null default 600,
   primary key (tenant_id, id)
 );

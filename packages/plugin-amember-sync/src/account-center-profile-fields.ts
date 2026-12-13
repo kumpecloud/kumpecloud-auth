@@ -21,7 +21,11 @@ export const applyAMemberOutboundAccountCenterProfileFields = (
     profileFields,
     fields: {
       ...accountCenter.fields,
-      profile: accountCenter.fields.profile ?? AccountCenterControlValue.Edit,
+      profile:
+        accountCenter.fields.profile === AccountCenterControlValue.Edit ||
+        accountCenter.fields.profile === AccountCenterControlValue.ReadOnly
+          ? accountCenter.fields.profile
+          : AccountCenterControlValue.Edit,
     },
   };
 };

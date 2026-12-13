@@ -1,10 +1,12 @@
-import { ConnectorType, GoogleConnector } from '@logto/connector-kit';
+import { ConnectorType, GoogleConnector, SiweConnector } from '@logto/connector-kit';
 import { VerificationType, type SocialVerificationRecordData } from '@logto/schemas';
 import { createMockUtils } from '@logto/shared/esm';
 
 import { mockConnector } from '#src/__mocks__/connector.js';
+import { mockUser } from '#src/__mocks__/user.js';
 import RequestError from '#src/errors/RequestError/index.js';
 import type { WithLogContext } from '#src/middleware/koa-audit-log.js';
+import type TenantContext from '#src/tenants/TenantContext.js';
 import createMockContext from '#src/test-utils/jest-koa-mocks/create-mock-context.js';
 import { type Cookies } from '#src/test-utils/jest-koa-mocks/create-mock-cookies.js';
 import { createMockLogContext } from '#src/test-utils/koa-audit-log.js';
@@ -64,6 +66,32 @@ const tenantContext = {
 };
 
 const { SocialVerification } = await import('./social-verification.js');
+
+const createSiweConnector = () => ({
+  ...mockConnector,
+  type: ConnectorType.Social,
+  metadata: { ...mockConnector.metadata, id: 'siwe', target: SiweConnector.target },
+  getAuthorizationUri: jest.fn(async () => 'siwe://authorize?nonce=nonce'),
+});
+
+const createSiweVerification = () =>
+  new SocialVerification(tenant.libraries, tenant.queries, {
+    id: 'siwe-verification-id',
+    connectorId: 'siwe',
+    type: VerificationType.Social,
+  } as SocialVerificationRecordData);
+
+const createContext = () => {
+  // @ts-expect-error test mock context
+  const ctx: WithLogContext = {
+    ...createMockContext(),
+    ...createMockLogContext(),
+  };
+
+  return ctx;
+};
+
+const siweTenantContext = tenantContext as unknown as TenantContext;
 
 describe('SocialVerification', () => {
   beforeEach(() => {
@@ -288,6 +316,46 @@ describe('SocialVerification', () => {
       expect(isExternalGoogleOneTapChecker).toHaveBeenCalledWith(connectorData);
     });
 
+    it.each([['of the same length but a different value', 'matching_tokeX']])(
+      'should reject a CSRF token %s than the cookie for regular Google One Tap',
+      async (_, csrfToken) => {
+        const verification = new SocialVerification(tenant.libraries, tenant.queries, {
+          id: 'test-id',
+          connectorId: 'google',
+          type: VerificationType.Social,
+          connectorSession: { state: 'test-state' },
+        } as SocialVerificationRecordData);
+
+        getConnector.mockResolvedValueOnce({
+          ...mockConnector,
+          type: ConnectorType.Social,
+          metadata: { ...mockConnector.metadata, id: GoogleConnector.factoryId, target: 'google' },
+        });
+
+        isExternalGoogleOneTapChecker.mockReturnValueOnce(false);
+
+        // @ts-expect-error test mock context
+        const ctx: WithLogContext = {
+          ...createMockContext(),
+          ...createMockLogContext(),
+          cookies: {
+            get: jest.fn().mockReturnValue('matching_token'),
+            set: jest.fn(),
+          } as unknown as Cookies,
+        };
+
+        const connectorData = {
+          [GoogleConnector.oneTapParams.credential]: 'credential',
+          [GoogleConnector.oneTapParams.csrfToken]: csrfToken,
+        };
+
+        await expect(
+          // @ts-expect-error test mock tenant context
+          verification.verify(ctx, tenantContext, connectorData, 'verificationRecord')
+        ).rejects.toThrow(RequestError);
+      }
+    );
+
     it('should work with matching CSRF token for regular Google One Tap', async () => {
       const verification = new SocialVerification(tenant.libraries, tenant.queries, {
         id: 'test-id',
@@ -331,6 +399,86 @@ describe('SocialVerification', () => {
         expect.any(Function),
         ctx
       );
+    });
+  });
+
+  describe('createAuthorizationUrl', () => {
+    it('should reject a SIWE redirect URI that does not belong to the tenant', async () => {
+      const connector = createSiweConnector();
+      getConnector.mockResolvedValueOnce(connector);
+
+      await expect(
+        createSiweVerification().createAuthorizationUrl(
+          createContext(),
+          siweTenantContext,
+          { state: 'state', redirectUri: 'https://evil.example.com/callback/siwe' },
+          'verificationRecord'
+        )
+      ).rejects.toMatchObject({ code: 'connector.invalid_request_parameters' });
+
+      expect(connector.getAuthorizationUri).not.toHaveBeenCalled();
+    });
+
+    it('should allow a SIWE redirect URI on the tenant endpoint', async () => {
+      const connector = createSiweConnector();
+      getConnector.mockResolvedValueOnce(connector);
+
+      await expect(
+        createSiweVerification().createAuthorizationUrl(
+          createContext(),
+          siweTenantContext,
+          {
+            state: 'state',
+            redirectUri: `${tenant.envSet.endpoint.origin}/callback/siwe`,
+          },
+          'verificationRecord'
+        )
+      ).resolves.toBe('siwe://authorize?nonce=nonce');
+
+      expect(connector.getAuthorizationUri).toHaveBeenCalled();
+    });
+  });
+
+  describe('related user lookup', () => {
+    const socialUserInfo = { id: 'social-account-b', email: 'foo@example.com' };
+    const relatedUserHint = { type: 'email', value: socialUserInfo.email } as const;
+    const findSocialRelatedUser = jest.fn();
+    const relatedUserTenant = new MockTenant(
+      undefined,
+      { users: { findUserByIdentity: jest.fn().mockResolvedValue(null) } },
+      undefined,
+      { socials: { getConnector, findSocialRelatedUser } }
+    );
+
+    const createVerifiedSocialVerification = () =>
+      new SocialVerification(relatedUserTenant.libraries, relatedUserTenant.queries, {
+        id: 'verification-id',
+        connectorId: 'google-connector',
+        type: VerificationType.Social,
+        socialUserInfo,
+      });
+
+    it('should suggest a related user without the provider linked', async () => {
+      findSocialRelatedUser.mockResolvedValue([relatedUserHint, mockUser]);
+      const verification = createVerifiedSocialVerification();
+
+      await expect(verification.identifyUser()).rejects.toMatchObject({
+        code: 'user.identity_not_exist',
+        data: { relatedUser: relatedUserHint },
+      });
+      await expect(verification.identifyRelatedUser()).resolves.toBe(mockUser);
+    });
+
+    it('should reject a related user with the provider linked', async () => {
+      findSocialRelatedUser.mockResolvedValue([
+        relatedUserHint,
+        { ...mockUser, identities: { google: { userId: 'social-account-a' } } },
+      ]);
+      const verification = createVerifiedSocialVerification();
+      const error = new RequestError({ code: 'user.social_provider_already_linked', status: 422 });
+
+      await expect(verification.identifyUser()).rejects.toMatchError(error);
+      await expect(verification.identifyRelatedUser()).rejects.toMatchError(error);
     });
   });
 });

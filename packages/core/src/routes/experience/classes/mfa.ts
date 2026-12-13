@@ -8,28 +8,24 @@ import {
   bindTotpGuard,
   type BindWebAuthn,
   bindWebAuthnGuard,
-  InteractionEvent,
   type JsonObject,
-  MfaPolicy,
+  type OrganizationWithRoles,
   type User,
   VerificationType,
   type Mfa as MfaSettings,
   OrganizationRequiredMfaPolicy,
   MfaFactor,
-  userMfaDataKey,
   userPasskeySignInDataKey,
-  userMfaDataGuard,
-  AlternativeSignUpIdentifier,
-  SignInIdentifier,
 } from '@logto/schemas';
-import { generateStandardId, maskEmail, maskPhone } from '@logto/shared';
-import { cond, condObject, deduplicate, pick } from '@silverhand/essentials';
+import { generateStandardId, PhoneNumberParser } from '@logto/shared';
+import { cond, conditional, deduplicate, pick } from '@silverhand/essentials';
 import { z } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
+import { getAllUserEnabledMfaVerifications } from '#src/libraries/mfa.js';
 import {
+  isMfaRequiredByUser,
   isNoSkipMfaPolicy,
-  isPromptOnlyAtSignInPolicy,
 } from '#src/libraries/sign-in-experience/mfa-policy.js';
 import { type LogEntry } from '#src/middleware/koa-audit-log.js';
 import type Libraries from '#src/tenants/Libraries.js';
@@ -38,12 +34,61 @@ import assertThat from '#src/utils/assert-that.js';
 
 import { type UserMfaVerificationsData, type InteractionContext } from '../types.js';
 
+import { getCandidateAdditionalMfaFactors } from './libraries/mfa-additional-suggestion.js';
 import {
-  getAllUserEnabledMfaVerifications,
-  getProfileMfaFactors,
-  sortMfaFactors,
-} from './helpers.js';
+  type MfaEnrollmentDecision,
+  MfaEnrollmentKind,
+  type MfaPreBindEnrollmentSnapshot,
+  resolveMfaEnrollmentRequirement,
+  resolvePreBindMfaEnrollment,
+} from './libraries/mfa-enrollment-decision.js';
+import { parseUserMfaConfig } from './libraries/mfa-verification-decision.js';
 import { SignInExperienceValidator } from './libraries/sign-in-experience-validator.js';
+
+const assertPreBindEnrollmentDecision = (decision: MfaEnrollmentDecision) => {
+  if (decision.kind === MfaEnrollmentKind.SuggestEnable) {
+    throw new RequestError({ code: 'user.suggest_mfa', status: 422 });
+  }
+
+  if (decision.kind === MfaEnrollmentKind.Missing) {
+    throw new RequestError(
+      { code: 'user.missing_mfa', status: 422 },
+      {
+        availableFactors: decision.availableFactors,
+        ...conditional(
+          decision.maskedIdentifiers && {
+            maskedIdentifiers: decision.maskedIdentifiers,
+          }
+        ),
+        ...conditional(decision.skippable && { skippable: true }),
+      }
+    );
+  }
+};
+
+const assertPostBindEnrollmentDecision = (decision: MfaEnrollmentDecision) => {
+  if (decision.kind === MfaEnrollmentKind.SuggestAdditional) {
+    throw new RequestError(
+      { code: 'session.mfa.suggest_additional_mfa', status: 422 },
+      {
+        availableFactors: decision.availableFactors,
+        maskedIdentifiers: decision.maskedIdentifiers ?? {},
+        ...conditional(decision.boundFactors && { boundFactors: decision.boundFactors }),
+        isWebAuthnUsedAsSignInPasskey: decision.isWebAuthnUsedAsSignInPasskey ?? false,
+        skippable: true,
+        suggestion: true,
+      }
+    );
+  }
+
+  assertThat(
+    decision.kind !== MfaEnrollmentKind.BackupCode,
+    new RequestError({
+      code: 'session.mfa.backup_code_required',
+      status: 422,
+    })
+  );
+};
 
 export type MfaData = {
   mfaEnabled?: boolean;
@@ -57,6 +102,8 @@ export type MfaData = {
   totp?: BindTotp;
   webAuthn?: BindWebAuthn[];
   backupCode?: BindBackupCode;
+  emailVerificationCode?: boolean;
+  phoneVerificationCode?: boolean;
 };
 
 export type SanitizedMfaData = {
@@ -76,6 +123,8 @@ export const mfaDataGuard = z.object({
   totp: bindTotpGuard.optional(),
   webAuthn: z.array(bindWebAuthnGuard).optional(),
   backupCode: bindBackupCodeGuard.optional(),
+  emailVerificationCode: z.boolean().optional(),
+  phoneVerificationCode: z.boolean().optional(),
 }) satisfies ToZodObject<MfaData>;
 
 export const sanitizedMfaDataGuard = z.object({
@@ -86,24 +135,6 @@ export const sanitizedMfaDataGuard = z.object({
   webAuthn: z.array(bindWebAuthnGuard).optional(),
   backupCode: bindBackupCodeGuard.pick({ type: true }).optional(),
 }) satisfies ToZodObject<SanitizedMfaData>;
-
-const parseUserMfaData = (
-  logtoConfig: JsonObject
-): { enabled?: boolean; skipped?: boolean; additionalBindingSuggestionSkipped?: boolean } => {
-  const parsed = z.object({ [userMfaDataKey]: userMfaDataGuard }).safeParse(logtoConfig);
-  return parsed.success ? parsed.data[userMfaDataKey] : {};
-};
-
-/**
- * Check if the user has skipped MFA binding
- */
-const isMfaSkipped = (logtoConfig: JsonObject): boolean => {
-  return parseUserMfaData(logtoConfig).skipped === true;
-};
-
-const isAdditionalBindingSuggestionSkipped = (logtoConfig: JsonObject): boolean => {
-  return parseUserMfaData(logtoConfig).additionalBindingSuggestionSkipped === true;
-};
 
 const isPasskeySkipped = (logtoConfig: JsonObject): boolean => {
   const userPasskeySignInDataGuard = z.object({
@@ -117,8 +148,12 @@ const isPasskeySkipped = (logtoConfig: JsonObject): boolean => {
   return parsed.success ? parsed.data[userPasskeySignInDataKey].skipped === true : false;
 };
 
+const normalizePhoneNumber = (phone: string): string =>
+  new PhoneNumberParser(phone).internationalNumber ?? phone;
+
 type SubmitMfaValidationContext = {
   mfaSettings: MfaSettings;
+  organizations?: Readonly<OrganizationWithRoles[]>;
   user: User;
   userFactors: MfaFactor[];
 };
@@ -135,6 +170,8 @@ export class Mfa {
   #totp?: BindTotp;
   #webAuthn?: BindWebAuthn[];
   #backupCode?: BindBackupCode;
+  #emailVerificationCode?: boolean;
+  #phoneVerificationCode?: boolean;
 
   constructor(
     private readonly libraries: Libraries,
@@ -151,6 +188,8 @@ export class Mfa {
     this.#totp = data.totp;
     this.#webAuthn = data.webAuthn;
     this.#backupCode = data.backupCode;
+    this.#emailVerificationCode = data.emailVerificationCode;
+    this.#phoneVerificationCode = data.phoneVerificationCode;
   }
 
   get mfaEnabled() {
@@ -169,8 +208,37 @@ export class Mfa {
     return [this.#totp, ...(this.#webAuthn ?? []), this.#backupCode].filter(Boolean);
   }
 
+  get stagedVerificationCodeFactors(): MfaFactor[] {
+    return [
+      ...(this.#emailVerificationCode ? [MfaFactor.EmailVerificationCode] : []),
+      ...(this.#phoneVerificationCode ? [MfaFactor.PhoneVerificationCode] : []),
+    ];
+  }
+
+  /** Whether this interaction bound a TOTP or a WebAuthn factor, the factors backup codes back up. */
+  get hasNewAuthenticatorFactor(): boolean {
+    return Boolean(this.#totp ?? this.#webAuthn?.length);
+  }
+
   markMfaEnabled() {
     this.#mfaEnabled = true;
+  }
+
+  /**
+   * Discard everything staged here. Every value is a decision made for the user identified at the
+   * time, from a bound factor's secret to a skip, so none may outlive that identification and be
+   * written to another account. The counterpart of `Profile.cleanUp()`.
+   */
+  cleanUp() {
+    this.#mfaEnabled = undefined;
+    this.#mfaSkipped = undefined;
+    this.#additionalBindingSuggestionSkipped = undefined;
+    this.#passkeySkipped = undefined;
+    this.#totp = undefined;
+    this.#webAuthn = undefined;
+    this.#backupCode = undefined;
+    this.#emailVerificationCode = undefined;
+    this.#phoneVerificationCode = undefined;
   }
 
   /**
@@ -207,6 +275,22 @@ export class Mfa {
       });
     }
 
+    if (this.#emailVerificationCode) {
+      verificationSet.add({
+        id: generateStandardId(),
+        createdAt: new Date().toISOString(),
+        type: MfaFactor.EmailVerificationCode,
+      });
+    }
+
+    if (this.#phoneVerificationCode) {
+      verificationSet.add({
+        id: generateStandardId(),
+        createdAt: new Date().toISOString(),
+        type: MfaFactor.PhoneVerificationCode,
+      });
+    }
+
     return {
       mfaEnabled: this.mfaEnabled,
       mfaSkipped: this.mfaSkipped,
@@ -225,8 +309,7 @@ export class Mfa {
     const user = await this.interactionContext.getIdentifiedUser();
 
     assertThat(
-      !isNoSkipMfaPolicy(policy) &&
-        !(await this.isMfaRequiredByUserOrganizations(mfaSettings, user.id)),
+      !isNoSkipMfaPolicy(policy) && !(await isMfaRequiredByUser(this.queries, mfaSettings, user)),
       new RequestError({
         code: 'session.mfa.mfa_policy_not_user_controlled',
         status: 422,
@@ -249,11 +332,9 @@ export class Mfa {
    * @throws {RequestError} with status 404 if the verification record is not found
    * @throws {RequestError} with status 400 if TOTP is not enabled in the sign-in experience
    * @throws {RequestError} with status 422 if the user already has a TOTP factor
-   *
-   * - Any existing TOTP factor will be replaced with the new one.
    */
   async addTotpByVerificationId(verificationId: string, log?: LogEntry) {
-    const verificationRecord = this.interactionContext.getVerificationRecordByTypeAndId(
+    const verificationRecord = this.interactionContext.consumeForBindByType(
       VerificationType.TOTP,
       verificationId
     );
@@ -286,7 +367,7 @@ export class Mfa {
    * @throws {RequestError} with status 400 if WebAuthn is not enabled in the sign-in experience
    */
   async addWebAuthnByVerificationId(verificationId: string, log?: LogEntry) {
-    const verificationRecord = this.interactionContext.getVerificationRecordByTypeAndId(
+    const verificationRecord = this.interactionContext.consumeForBindByType(
       VerificationType.WebAuthn,
       verificationId
     );
@@ -311,13 +392,13 @@ export class Mfa {
    * @throws {RequestError} with status 422 if the backup code is the only MFA factor
    */
   async addBackupCodeByVerificationId(verificationId: string, log?: LogEntry) {
-    const verificationRecord = this.interactionContext.getVerificationRecordByTypeAndId(
+    const verificationRecord = this.interactionContext.consumeForBindByType(
       VerificationType.BackupCode,
       verificationId
     );
 
     log?.append({
-      verification: verificationRecord.toJson(),
+      verification: verificationRecord.toSanitizedJson(),
     });
 
     await this.checkMfaFactorsEnabledInSignInExperience([MfaFactor.BackupCode]);
@@ -337,6 +418,68 @@ export class Mfa {
   }
 
   /**
+   * Enroll an email or phone verification code factor from a verified code record.
+   *
+   * When the verified identifier matches the user's existing primary identifier under explicit
+   * enrollment, no profile update needs to be staged.
+   *
+   * @throws {RequestError} with status 400 if the factor is not enabled or record is not verified
+   * @throws {RequestError} with status 404 if the verification record belongs to another user
+   */
+  async addVerificationCodeByVerificationId(
+    factor: MfaFactor.EmailVerificationCode | MfaFactor.PhoneVerificationCode,
+    verificationId: string,
+    log?: LogEntry
+  ): Promise<{
+    identifierValue: string;
+    isExistingPrimaryIdentifier: boolean;
+  }> {
+    const verificationType =
+      factor === MfaFactor.EmailVerificationCode
+        ? VerificationType.EmailVerificationCode
+        : VerificationType.PhoneVerificationCode;
+
+    const verificationRecord = this.interactionContext.consumeForBindByType(
+      verificationType,
+      verificationId
+    );
+
+    await this.checkMfaFactorsEnabledInSignInExperience([factor]);
+
+    const user = await this.interactionContext.getIdentifiedUser();
+
+    assertThat(
+      !verificationRecord.userId || verificationRecord.userId === user.id,
+      new RequestError({ code: 'session.verification_session_not_found', status: 404 })
+    );
+
+    const profile = verificationRecord.toUserProfile();
+    const identifierValue = 'primaryEmail' in profile ? profile.primaryEmail : profile.primaryPhone;
+
+    // Allow enrolling the user's existing primary email or phone without staging a duplicate
+    // profile update.
+    const isExistingPrimaryIdentifier = this.matchesExistingPrimaryIdentifier(
+      factor,
+      user,
+      identifierValue
+    );
+
+    if (isExistingPrimaryIdentifier) {
+      log?.append({
+        verification: verificationRecord.toJson(),
+      });
+    }
+
+    if (factor === MfaFactor.EmailVerificationCode) {
+      this.#emailVerificationCode = true;
+    } else {
+      this.#phoneVerificationCode = true;
+    }
+
+    return { identifierValue, isExistingPrimaryIdentifier };
+  }
+
+  /**
    * Mark the optional suggestion as skipped and persist to user config.
    */
   skipAdditionalBindingSuggestion() {
@@ -347,18 +490,38 @@ export class Mfa {
    * @throws {RequestError} with status 400 if the mfa factors are not enabled in the sign-in experience
    */
   async checkAvailability() {
-    const newBindMfaFactors = deduplicate(this.bindMfaFactorsArray.map(({ type }) => type));
+    const newBindMfaFactors = deduplicate([
+      ...this.bindMfaFactorsArray.map(({ type }) => type),
+      ...this.stagedVerificationCodeFactors,
+    ]);
     await this.checkMfaFactorsEnabledInSignInExperience(newBindMfaFactors);
   }
 
-  /** Assert MFA fulfillment for the current interaction submit. */
-  async assertMfaFulfilled() {
+  /**
+   * Assert MFA fulfillment for the current interaction submit.
+   *
+   * @param asNoSkipMandatoryPolicy Run the check exactly as a no-skip mandatory policy would:
+   * neither the policy's nor the user's skips apply and `user.missing_mfa` is thrown without
+   * `skippable`. A requested class is enforced this way, since the relying party asked for the
+   * class; the tenant's backup-code and additional-factor rules apply unchanged.
+   * @param enrollmentFactors The factors the interaction may bind to reach the class it pursues,
+   * defaulting to the configured factors. A requested class offers only the factors that reach
+   * it, so binding one cannot leave the submission below the class.
+   */
+  async assertMfaFulfilled({
+    asNoSkipMandatoryPolicy = false,
+    enrollmentFactors,
+  }: {
+    asNoSkipMandatoryPolicy?: boolean;
+    enrollmentFactors?: readonly MfaFactor[];
+  } = {}) {
     const submitMfaValidationContext = await this.buildSubmitMfaValidationContext();
 
-    // For optional MFA, prompt an MFA enrollment page in prior if user hasn't set up or skipped MFA binding yet.
-    await this.assertOptionalMfaEnablement(submitMfaValidationContext);
-
-    await this.assertUserMandatoryMfaFulfilled(submitMfaValidationContext);
+    await this.assertUserMandatoryMfaFulfilled(
+      submitMfaValidationContext,
+      asNoSkipMandatoryPolicy,
+      enrollmentFactors
+    );
   }
 
   async assertPasskeySignInFulfilled() {
@@ -370,7 +533,12 @@ export class Mfa {
         Boolean(this.data.webAuthn?.length) ||
         mfaVerifications.some((verification) => verification.type === MfaFactor.WebAuthn);
 
-      assertThat(hasPasskey, new RequestError({ code: 'user.passkey_preferred', status: 422 }));
+      // Do not prompt for a passkey the binding route would reject: a sign-in that skipped MFA
+      // verification may not enroll a factor until it proves an existing one.
+      assertThat(
+        hasPasskey || !(await this.interactionContext.canBindMfa()),
+        new RequestError({ code: 'user.passkey_preferred', status: 422 })
+      );
     }
   }
 
@@ -383,6 +551,8 @@ export class Mfa {
       totp: this.#totp,
       webAuthn: this.#webAuthn,
       backupCode: this.#backupCode,
+      emailVerificationCode: this.#emailVerificationCode,
+      phoneVerificationCode: this.#phoneVerificationCode,
     };
   }
 
@@ -397,240 +567,82 @@ export class Mfa {
     };
   }
 
-  /**
-   * If the MFA is not mandatory, prompt policy is NOT `NoPrompt`, and the user has not skipped MFA, suggest MFA binding
-   * by throwing a 422 `user.suggest_mfa` error and navigate user to a "Turn on 2-step verification" screen.
-   *
-   * @throws {RequestError} with status 422 if the user should be prompted to enable MFA according to the policy and user state
-   */
-
-  private async assertOptionalMfaEnablement(
-    submitMfaValidationContext: SubmitMfaValidationContext
-  ) {
-    const { mfaSettings, user: identifiedUser, userFactors } = submitMfaValidationContext;
-    const { policy, factors } = mfaSettings;
-
-    // If there are no factors, bypass the check.
-    if (factors.length === 0) {
-      return;
-    }
-
-    // If the policy is non-skippable or `NoPrompt`, bypass this optional suggestion check.
-    if (isNoSkipMfaPolicy(policy) || policy === MfaPolicy.NoPrompt) {
-      return;
-    }
-
-    // If the policy is prompt only at sign-in, and the event is register, bypass.
-    if (
-      this.interactionContext.getInteractionEvent() === InteractionEvent.Register &&
-      policy === MfaPolicy.PromptOnlyAtSignIn
-    ) {
-      return;
-    }
-
-    const { logtoConfig, id: userId } = identifiedUser;
-
-    const userMfaData = parseUserMfaData(logtoConfig);
-    const hasEnabledMfa = this.#mfaEnabled ?? userMfaData.enabled;
-    const hasSkippedMfa = this.#mfaSkipped ?? userMfaData.skipped === true;
-
-    // User has explicitly skipped MFA binding, bypass.
-    if (hasSkippedMfa) {
-      return;
-    }
-
-    // If MFA is required by organizations, bypass.
-    if (await this.isMfaRequiredByUserOrganizations(mfaSettings, userId)) {
-      return;
-    }
-
-    // Since MFA `enabled` flag is introduced later, legacy users who don't have the `enabled` flag in their config should
-    // be checked if they have any MFA factors bound, in order to determine whether MFA is effectively enabled for them.
-    if (hasEnabledMfa === undefined) {
-      assertThat(
-        userFactors.length > 0,
-        new RequestError({ code: 'user.suggest_mfa', status: 422 })
-      );
-
-      // Backfill the `enabled` flag for legacy users to avoid repeated suggestions in future interactions.
-      this.markMfaEnabled();
-      return;
-    }
-
-    // Suggest MFA binding if the user has not completed MFA binding, even if the policy is not mandatory,
-    // to encourage better account security.
-    assertThat(hasEnabledMfa, new RequestError({ code: 'user.suggest_mfa', status: 422 }));
-  }
-
-  /**
-   * @throws {RequestError} with status 422 if the user has not bound the required MFA factors
-   * @throws {RequestError} with status 422 if the user has not bound the backup code but enabled in the sign-in experience
-   * @throws {RequestError} with status 422 if the user existing backup codes is empty, new backup codes is required
-   */
-  // eslint-disable-next-line complexity
   private async assertUserMandatoryMfaFulfilled(
-    submitMfaValidationContext: SubmitMfaValidationContext
+    submitMfaValidationContext: SubmitMfaValidationContext,
+    asNoSkipMandatoryPolicy = false,
+    enrollmentFactors?: readonly MfaFactor[]
   ) {
     const { mfaSettings } = submitMfaValidationContext;
-    const { policy, factors } = mfaSettings;
+    const configuredFactors =
+      mfaSettings.factors.length > 0
+        ? await this.signInExperienceValidator.getConfiguredMfaFactors()
+        : [];
+    const preBindSnapshot = await this.buildPreBindEnrollmentSnapshot(submitMfaValidationContext, {
+      asNoSkipMandatoryPolicy,
+      enrollmentFactors,
+      configuredFactors,
+    });
+    const preBindDecision = resolvePreBindMfaEnrollment(preBindSnapshot);
 
-    // If there are no factors, then there is nothing to check
-    if (factors.length === 0) {
+    if (preBindDecision.shouldBackfillMfaEnabled) {
+      this.markMfaEnabled();
+    }
+
+    assertPreBindEnrollmentDecision(preBindDecision);
+
+    if (preBindDecision.exempted) {
       return;
     }
 
-    // If the policy is prompt only at sign-in, and the event is register, skip the check
-    if (
-      this.interactionContext.getInteractionEvent() === InteractionEvent.Register &&
-      isPromptOnlyAtSignInPolicy(policy)
-    ) {
-      return;
-    }
-
-    const { user: identifiedUser } = submitMfaValidationContext;
-    const { logtoConfig, id: userId } = identifiedUser;
-
-    const isMfaRequiredByUserOrganizations = await this.isMfaRequiredByUserOrganizations(
-      mfaSettings,
-      userId
-    );
-
-    // If the policy is no prompt, and mfa is not required by the user organizations, then there is nothing to check
-    if (policy === MfaPolicy.NoPrompt && !isMfaRequiredByUserOrganizations) {
-      return;
-    }
-
-    // If the policy is not mandatory and the user has skipped MFA,
-    // and MFA is not required by the user organizations, then there is nothing to check
-    if (
-      !isNoSkipMfaPolicy(policy) &&
-      (this.#mfaSkipped ?? isMfaSkipped(logtoConfig)) &&
-      !isMfaRequiredByUserOrganizations
-    ) {
-      return;
-    }
-
-    // Use configured factors for policy fulfillment; backup code is asserted separately below.
-    const configuredFactors = await this.signInExperienceValidator.getConfiguredMfaFactors();
-
-    const { userFactors: factorsInUser } = submitMfaValidationContext;
-    const factorsInBind = this.bindMfaFactorsArray.map(({ type }) => type);
-    const linkedFactors = deduplicate([...factorsInUser, ...factorsInBind]);
-
-    // Assert that the user has at least one of the required factors bound
-    assertThat(
-      configuredFactors.some((factor) => linkedFactors.includes(factor)),
-      new RequestError(
-        { code: 'user.missing_mfa', status: 422 },
-        isNoSkipMfaPolicy(policy) || isMfaRequiredByUserOrganizations
-          ? { availableFactors: configuredFactors }
-          : { availableFactors: configuredFactors, skippable: true }
-      )
-    );
-
-    // Optional suggestion: Let Mfa decide whether to suggest additional binding during registration
-    await this.guardAdditionalBindingSuggestion(factorsInUser, configuredFactors, identifiedUser);
-
-    // Assert backup code
-    assertThat(
-      !factors.includes(MfaFactor.BackupCode) || linkedFactors.includes(MfaFactor.BackupCode),
-      new RequestError({
-        code: 'session.mfa.backup_code_required',
-        status: 422,
-      })
-    );
-  }
-
-  /**
-   * Optionally suggest user to bind additional MFA factors.
-   * Encapsulates suggestion logic and throws a 422 with `session.mfa.suggest_additional_mfa`
-   * when conditions are met.
-   * The purpose is to suggest another MFA factor if the user has only Email, Phone, or Passkey factor,
-   * which can technically be used for both sign-in and MFA verification, not for MFA verification only.
-   */
-  // eslint-disable-next-line complexity
-  private async guardAdditionalBindingSuggestion(
-    factorsInUser: MfaFactor[],
-    availableFactors: MfaFactor[],
-    identifiedUser: User
-  ) {
-    // Respect user's choice to skip suggestion for this interaction.
-    if (this.additionalBindingSuggestionSkipped) {
-      return;
-    }
-
-    const { logtoConfig, primaryEmail, primaryPhone } = identifiedUser;
-
-    // Respect user's persisted choice to skip additional MFA suggestion.
-    if (isAdditionalBindingSuggestionSkipped(logtoConfig)) {
-      return;
-    }
-
-    const sortedFactors = sortMfaFactors(availableFactors);
-    const additionalFactors = sortedFactors.filter((factor) => !factorsInUser.includes(factor));
-
-    // No available factors to suggest
-    if (additionalFactors.length === 0) {
-      return;
-    }
-
-    const { signUp, passkeySignIn } =
-      await this.signInExperienceValidator.getSignInExperienceData();
-    // If the user has email, but not registered by email, no suggestion. (Email bound as MFA factor)
-    if (
-      factorsInUser.includes(MfaFactor.EmailVerificationCode) &&
-      !signUp.identifiers.includes(SignInIdentifier.Email) &&
-      !signUp.secondaryIdentifiers?.some(
-        ({ identifier }) =>
-          identifier === SignInIdentifier.Email ||
-          identifier === AlternativeSignUpIdentifier.EmailOrPhone
-      )
-    ) {
-      return;
-    }
-    // If the user has phone, but not registered by phone, no suggestion. (Phone bound as MFA factor)
-    if (
-      factorsInUser.includes(MfaFactor.PhoneVerificationCode) &&
-      !signUp.identifiers.includes(SignInIdentifier.Phone) &&
-      !signUp.secondaryIdentifiers?.some(
-        ({ identifier }) =>
-          identifier === SignInIdentifier.Phone ||
-          identifier === AlternativeSignUpIdentifier.EmailOrPhone
-      )
-    ) {
-      return;
-    }
-
-    if (
-      factorsInUser.includes(MfaFactor.TOTP) ||
-      factorsInUser.includes(MfaFactor.BackupCode) ||
-      (factorsInUser.includes(MfaFactor.WebAuthn) && !passkeySignIn.enabled)
-    ) {
-      return;
-    }
-
-    // Build masked identifiers for bound factors
-    const maskedIdentifiers = condObject({
-      [MfaFactor.EmailVerificationCode]:
-        factorsInUser.includes(MfaFactor.EmailVerificationCode) &&
-        primaryEmail &&
-        maskEmail(primaryEmail),
-      [MfaFactor.PhoneVerificationCode]:
-        factorsInUser.includes(MfaFactor.PhoneVerificationCode) &&
-        primaryPhone &&
-        maskPhone(primaryPhone),
+    // Lazily check binding eligibility and fetch SIE suggestion data only when a candidate exists.
+    const canBindMfa = await this.interactionContext.canBindMfa();
+    const additionalSuggestionContext = getCandidateAdditionalMfaFactors({
+      ...preBindSnapshot,
+      canBindMfa,
+    })
+      ? await this.buildAdditionalSuggestionContext(preBindSnapshot)
+      : undefined;
+    const postBindDecision = resolveMfaEnrollmentRequirement({
+      ...preBindSnapshot,
+      canBindMfa,
+      additionalSuggestionContext,
     });
 
-    throw new RequestError(
-      { code: 'session.mfa.suggest_additional_mfa', status: 422 },
-      {
-        availableFactors: sortedFactors,
-        maskedIdentifiers,
-        isWebAuthnUsedAsSignInPasskey:
-          passkeySignIn.enabled && factorsInUser.includes(MfaFactor.WebAuthn),
-        skippable: true,
-        suggestion: true,
-      }
+    assertPostBindEnrollmentDecision(postBindDecision);
+  }
+
+  private async buildAdditionalSuggestionContext(snapshot: MfaPreBindEnrollmentSnapshot) {
+    const { signUp, passkeySignIn } =
+      await this.signInExperienceValidator.getSignInExperienceData();
+    const currentProfile = this.interactionContext.getCurrentProfile();
+
+    return {
+      signUp,
+      passkeySignInEnabled: Boolean(passkeySignIn.enabled),
+      effectiveEmail: currentProfile.primaryEmail ?? snapshot.primaryEmail,
+      effectivePhone: currentProfile.primaryPhone ?? snapshot.primaryPhone,
+      sessionBoundDualPurposeFactors: {
+        emailVerificationCode: this.#emailVerificationCode,
+        phoneVerificationCode: this.#phoneVerificationCode,
+        webAuthn: Boolean(this.#webAuthn?.length),
+      },
+    };
+  }
+
+  private matchesExistingPrimaryIdentifier(
+    factor: MfaFactor.EmailVerificationCode | MfaFactor.PhoneVerificationCode,
+    user: User,
+    identifierValue: string
+  ): boolean {
+    if (factor === MfaFactor.EmailVerificationCode) {
+      return Boolean(
+        user.primaryEmail && user.primaryEmail.toLowerCase() === identifierValue.toLowerCase()
+      );
+    }
+
+    return Boolean(
+      user.primaryPhone &&
+        normalizePhoneNumber(user.primaryPhone) === normalizePhoneNumber(identifierValue)
     );
   }
 
@@ -648,39 +660,60 @@ export class Mfa {
     assertThat(isFactorsEnabled, new RequestError({ code: 'session.mfa.mfa_factor_not_enabled' }));
   }
 
-  private async isMfaRequiredByUserOrganizations(mfaSettings: MfaSettings, userId: string) {
-    if (mfaSettings.organizationRequiredMfaPolicy !== OrganizationRequiredMfaPolicy.Mandatory) {
-      return false;
-    }
-
-    const organizations =
-      await this.queries.organizations.relations.users.getOrganizationsByUserId(userId);
-
-    return organizations.some(({ isMfaRequired }) => isMfaRequired);
-  }
-
-  /**
-   * Build shared context for submit-time MFA fulfillment checks.
-   *
-   * @remarks
-   * This context is shared by both adaptive MFA binding check and mandatory MFA policy check,
-   * so we can reuse the same resolved values and avoid duplicated async logic in one submit flow.
-   *
-   * Although we still call async getters here, both of them already rely on internal caching:
-   * - `signInExperienceValidator.getMfaSettings()` reads from cached sign-in experience data.
-   * - `interactionContext.getIdentifiedUser()` resolves to the interaction-level user cache.
-   */
   private async buildSubmitMfaValidationContext(): Promise<SubmitMfaValidationContext> {
     const [mfaSettings, user] = await Promise.all([
       this.signInExperienceValidator.getMfaSettings(),
       this.interactionContext.getIdentifiedUser(),
     ]);
-    const userFactors = await this.getUserMfaFactors({ mfaSettings, user });
+    const [userFactors, organizations] = await Promise.all([
+      this.getUserMfaFactors({ mfaSettings, user }),
+      mfaSettings.factors.length > 0 &&
+      mfaSettings.organizationRequiredMfaPolicy === OrganizationRequiredMfaPolicy.Mandatory
+        ? this.queries.organizations.relations.users.getOrganizationsByUserId(user.id)
+        : undefined,
+    ]);
 
     return {
       mfaSettings,
+      organizations,
       user,
       userFactors,
+    };
+  }
+
+  private async buildPreBindEnrollmentSnapshot(
+    submitMfaValidationContext: SubmitMfaValidationContext,
+    {
+      asNoSkipMandatoryPolicy = false,
+      enrollmentFactors,
+      configuredFactors,
+    }: {
+      asNoSkipMandatoryPolicy?: boolean;
+      enrollmentFactors?: readonly MfaFactor[];
+      configuredFactors: readonly MfaFactor[];
+    }
+  ): Promise<MfaPreBindEnrollmentSnapshot> {
+    const { mfaSettings, organizations, user, userFactors } = submitMfaValidationContext;
+    const userMfaData = parseUserMfaConfig(user.logtoConfig);
+    const isMfaRequired = await isMfaRequiredByUser(this.queries, mfaSettings, user, organizations);
+
+    return {
+      mfaSettings,
+      interactionEvent: this.interactionContext.getInteractionEvent(),
+      userMfaConfig: {
+        ...userMfaData,
+        enabled: this.#mfaEnabled ?? userMfaData.enabled,
+        skipped: this.#mfaSkipped ?? userMfaData.skipped,
+      },
+      isMfaRequiredByUser: isMfaRequired,
+      asNoSkipMandatoryPolicy,
+      enrollmentFactors,
+      configuredFactors,
+      userFactors,
+      boundMfaFactors: this.bindMfaFactorsArray.map(({ type }) => type),
+      additionalBindingSuggestionSkippedInSession: this.additionalBindingSuggestionSkipped,
+      primaryEmail: user.primaryEmail ?? undefined,
+      primaryPhone: user.primaryPhone ?? undefined,
     };
   }
 
@@ -696,11 +729,16 @@ export class Mfa {
     const resolvedUser = user ?? (await this.interactionContext.getIdentifiedUser());
     const currentProfile = this.interactionContext.getCurrentProfile();
 
-    const existingFactors = getAllUserEnabledMfaVerifications(resolvedMfaSettings, resolvedUser);
+    // Both staged profile fields and staged MFA slots count toward active factors here.
+    const existingFactors = getAllUserEnabledMfaVerifications(
+      resolvedMfaSettings,
+      resolvedUser,
+      currentProfile,
+      this.stagedVerificationCodeFactors
+    );
     const inSessionBoundFactors = [
       ...(this.#totp ? [MfaFactor.TOTP] : []),
       ...(this.#webAuthn?.length ? [MfaFactor.WebAuthn] : []),
-      ...getProfileMfaFactors(resolvedMfaSettings, currentProfile),
     ];
 
     return deduplicate([...existingFactors, ...inSessionBoundFactors]);

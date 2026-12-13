@@ -10,6 +10,7 @@ import {
   usernameRoute,
   usernameSuccessRoute,
   authenticatorAppRoute,
+  authenticatorAppReplaceRoute,
   authenticatorAppSuccessRoute,
   backupCodesGenerateRoute,
   backupCodesRegenerateRoute,
@@ -21,7 +22,6 @@ import {
   profileRoute,
   securityRoute,
   sessionsRoute,
-  verifiedActionRoute,
   socialRoutePrefix,
 } from '@ac/constants/routes';
 
@@ -37,6 +37,7 @@ const redirectUrlParameter = 'redirect';
 const showSuccessParameter = 'show_success';
 const uiLocalesParameter = 'ui_locales';
 const identifierParameter = 'identifier';
+const loginHintParameter = 'login_hint';
 
 const knownRoutePrefixes: readonly string[] = [
   securityRoute,
@@ -58,16 +59,55 @@ const knownRoutePrefixes: readonly string[] = [
   passkeyAddRoute,
   passkeyManageRoute,
   passkeySuccessRoute,
-  verifiedActionRoute,
   sessionsRoute,
   socialRoutePrefix,
 ];
 
-const isKnownRoute = (pathname?: string): pathname is string =>
-  pathname !== undefined &&
-  knownRoutePrefixes.some((prefix) =>
-    pathname.replace(accountCenterBasePath, '').startsWith(prefix)
+const taskFlowRoutes = new Set([
+  emailRoute,
+  phoneRoute,
+  passwordRoute,
+  usernameRoute,
+  authenticatorAppRoute,
+  authenticatorAppReplaceRoute,
+  backupCodesGenerateRoute,
+  backupCodesRegenerateRoute,
+  backupCodesManageRoute,
+  passkeyAddRoute,
+  passkeyManageRoute,
+]);
+
+const getInternalPathname = (pathname: string): string | undefined => {
+  if (pathname === accountCenterBasePath) {
+    return '/';
+  }
+
+  return pathname.startsWith(`${accountCenterBasePath}/`)
+    ? pathname.slice(accountCenterBasePath.length)
+    : undefined;
+};
+
+const isKnownRoute = (pathname?: string): pathname is string => {
+  if (!pathname) {
+    return false;
+  }
+
+  const internalPathname = getInternalPathname(pathname);
+
+  return (
+    internalPathname !== undefined &&
+    knownRoutePrefixes.some((prefix) => internalPathname.startsWith(prefix))
   );
+};
+
+const isTaskFlowRoute = (pathname: string): boolean => {
+  const internalPathname = getInternalPathname(pathname);
+
+  return (
+    internalPathname !== undefined &&
+    (taskFlowRoutes.has(internalPathname) || internalPathname.startsWith(`${socialRoutePrefix}/`))
+  );
+};
 
 const parseStoredRoute = (storedRoute: string | undefined): string | undefined => {
   if (storedRoute && isKnownRoute(storedRoute)) {
@@ -91,13 +131,20 @@ export const {
   getIdentifier,
   setIdentifier,
   clearIdentifier,
+  getLoginHint,
+  setLoginHint,
+  clearLoginHint,
 } = sessionStorage;
 
 /**
- * Parse and store the redirect URL and show success flag from query parameters.
+ * Parse and store the redirect URL and show success flag from single-task flow query parameters.
  * This needs to be done before OAuth flow starts so it persists through the sign-in.
  */
 const handleRedirectParameter = () => {
+  if (!isTaskFlowRoute(window.location.pathname)) {
+    return;
+  }
+
   const parameters = new URLSearchParams(window.location.search);
   const redirectUrl = parameters.get(redirectUrlParameter);
   const showSuccess = parameters.get(showSuccessParameter);
@@ -135,6 +182,18 @@ const handleUiLocalesParameter = () => {
   clearUiLocales();
 };
 
+const handleLoginHintParameter = () => {
+  const parameters = new URLSearchParams(window.location.search);
+  const loginHint = parameters.get(loginHintParameter);
+
+  if (loginHint) {
+    setLoginHint(loginHint);
+    return;
+  }
+
+  clearLoginHint();
+};
+
 /**
  * Handle Account Center route restoration for sign in redirect.
  */
@@ -147,6 +206,7 @@ export const handleAccountCenterRoute = () => {
   }
 
   handleUiLocalesParameter();
+  handleLoginHintParameter();
 
   // Restore the stored route if the current path is the base path.
   if (window.location.pathname === accountCenterBasePath) {
@@ -159,7 +219,17 @@ export const handleAccountCenterRoute = () => {
     }
 
     const { search, hash } = window.location;
-    window.history.replaceState({}, '', `${storedRoute}${search}${hash}`);
+    const restoredUrl = `${storedRoute}${search}${hash}`;
+
+    // A task flow's back button walks the browser history, whose previous entries are the sign-in
+    // experience pages this redirect came back from. Keep the base path entry below the restored
+    // flow, so going back leaves the flow for Account Center instead.
+    if (isTaskFlowRoute(storedRoute)) {
+      window.history.pushState({}, '', restoredUrl);
+      return;
+    }
+
+    window.history.replaceState({}, '', restoredUrl);
   }
 };
 
@@ -169,3 +239,9 @@ export const setRouteRestore = (pathname: string) => {
     sessionStorage.setRouteRestore(pathname);
   }
 };
+
+export const isAuthCallbackUrl = (
+  { pathname, search }: Pick<Location, 'pathname' | 'search'> = window.location
+): boolean =>
+  (pathname === accountCenterBasePath || pathname === `${accountCenterBasePath}/`) &&
+  Boolean(new URLSearchParams(search).get('code'));

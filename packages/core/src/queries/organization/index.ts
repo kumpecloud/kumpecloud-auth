@@ -21,7 +21,6 @@ import {
   OrganizationRoleResourceScopeRelations,
   Scopes,
   Resources,
-  Users,
   OrganizationJitRoles,
 } from '@logto/schemas';
 import { sql, type CommonQueryMethods } from '@silverhand/slonik';
@@ -77,52 +76,6 @@ class OrganizationRolesQueries extends SchemaQueries<
   ): Promise<Readonly<OrganizationRole>> {
     const role = await super.updateById(id, data, jsonbMode);
     return normalizeOrganizationRole(role);
-  }
-
-  async createRoleWithScopes(
-    data: CreateOrganizationRole,
-    organizationScopeIds: readonly string[],
-    resourceScopeIds: readonly string[]
-  ): Promise<Readonly<OrganizationRole>> {
-    return this.pool.transaction(async (transaction) => {
-      const roles = new OrganizationRolesQueries(transaction, OrganizationRoles, {
-        field: 'name',
-        order: 'asc',
-      });
-      const rolesScopes = new TwoRelationsQueries(
-        transaction,
-        OrganizationRoleScopeRelations.table,
-        OrganizationRoles,
-        OrganizationScopes
-      );
-      const rolesResourceScopes = new TwoRelationsQueries(
-        transaction,
-        OrganizationRoleResourceScopeRelations.table,
-        OrganizationRoles,
-        Scopes
-      );
-      const role = await roles.insert(data);
-
-      if (organizationScopeIds.length > 0) {
-        await rolesScopes.insert(
-          ...organizationScopeIds.map((id) => ({
-            organizationRoleId: role.id,
-            organizationScopeId: id,
-          }))
-        );
-      }
-
-      if (resourceScopeIds.length > 0) {
-        await rolesResourceScopes.insert(
-          ...resourceScopeIds.map((id) => ({
-            organizationRoleId: role.id,
-            scopeId: id,
-          }))
-        );
-      }
-
-      return normalizeOrganizationRole(role);
-    });
   }
 
   async findAllByNames(names: string[]): Promise<Readonly<OrganizationRole[]>> {
@@ -390,32 +343,50 @@ export default class OrganizationQueries extends SchemaQueries<
     super(pool, Organizations);
   }
 
-  /**
-   * Get the multi-factor authentication (MFA) status for the given organization and user.
-   *
-   * @returns Whether MFA is required for the organization and whether the user has configured MFA.
-   * @see {@link MfaData}
-   */
-  async getMfaStatus(organizationId: string, userId: string) {
-    const { table, fields } = convertToIdentifiers(Organizations);
-    const users = convertToIdentifiers(Users);
+  async createRoleWithScopes(
+    data: CreateOrganizationRole,
+    organizationScopeIds: readonly string[],
+    resourceScopeIds: readonly string[]
+  ): Promise<Readonly<OrganizationRole>> {
+    return this.pool.transaction(async (transaction) => {
+      const roles = new OrganizationRolesQueries(transaction, OrganizationRoles, {
+        field: 'name',
+        order: 'asc',
+      });
+      const rolesScopes = new TwoRelationsQueries(
+        transaction,
+        OrganizationRoleScopeRelations.table,
+        OrganizationRoles,
+        OrganizationScopes
+      );
+      const rolesResourceScopes = new TwoRelationsQueries(
+        transaction,
+        OrganizationRoleResourceScopeRelations.table,
+        OrganizationRoles,
+        Scopes
+      );
+      const role = await roles.insert(data);
 
-    type MfaData = {
-      /** Whether MFA is required for the organization. */
-      isMfaRequired: boolean;
-      /** Whether the user has configured MFA. */
-      hasMfaConfigured: boolean;
-    };
+      if (organizationScopeIds.length > 0) {
+        await rolesScopes.insert(
+          ...organizationScopeIds.map((id) => ({
+            organizationRoleId: role.id,
+            organizationScopeId: id,
+          }))
+        );
+      }
 
-    return this.pool.one<MfaData>(sql`
-      select
-        (select ${fields.isMfaRequired} from ${table} where ${fields.id} = ${organizationId}),
-        exists (
-          select 1 from ${users.table} 
-            where ${users.fields.id} = ${userId}
-            and jsonb_array_length(${users.fields.mfaVerifications}) > 0
-        ) as "hasMfaConfigured";
-    `);
+      if (resourceScopeIds.length > 0) {
+        await rolesResourceScopes.insert(
+          ...resourceScopeIds.map((id) => ({
+            organizationRoleId: role.id,
+            scopeId: id,
+          }))
+        );
+      }
+
+      return role;
+    });
   }
 
   private async getJitOrganizationsByIds(

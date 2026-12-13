@@ -34,12 +34,16 @@ const updateUserSsoIdentityMock = jest.fn();
 const insertUserSsoIdentityMock = jest.fn();
 const updateUserMock = jest.fn();
 const findUserByEmailMock = jest.fn();
+const hasUserWithEmailMock = jest.fn().mockResolvedValue(false);
 const insertUserMock = jest.fn().mockResolvedValue([{ id: 'foo' }, { organizations: [] }]);
 const generateUserIdMock = jest.fn().mockResolvedValue('foo');
 const getAvailableSsoConnectorsMock = jest.fn();
 
 const findIdpInitiatedSamlSsoSessionMock = jest.fn();
 const deleteIdpInitiatedSamlSsoSessionMock = jest.fn();
+
+const findActiveSigningKeyBySsoConnectorIdMock = jest.fn();
+const setSigningCredentialMock = jest.fn();
 
 class MockOidcSsoConnector extends OidcSsoConnector {
   override getAuthorizationUrl = getAuthorizationUrlMock;
@@ -51,6 +55,7 @@ class MockSamlSsoConnector extends SamlSsoConnector {
   override getAuthorizationUrl = getAuthorizationUrlMock;
   override getIssuer = getIssuerMock;
   override getUserInfo = getUserInfoMock;
+  override setServiceProviderSigningCredential = setSigningCredentialMock;
 }
 
 const {
@@ -104,10 +109,14 @@ describe('Single sign on util methods tests', () => {
       users: {
         updateUserById: updateUserMock,
         findUserByEmail: findUserByEmailMock,
+        hasUserWithEmail: hasUserWithEmailMock,
       },
       ssoConnectors: {
         findIdpInitiatedSamlSsoSessionById: findIdpInitiatedSamlSsoSessionMock,
         deleteIdpInitiatedSamlSsoSessionById: deleteIdpInitiatedSamlSsoSessionMock,
+      },
+      samlSsoConnectorSigningKeys: {
+        findActiveSigningKeyBySsoConnectorId: findActiveSigningKeyBySsoConnectorIdMock,
       },
     },
     undefined,
@@ -266,6 +275,7 @@ describe('Single sign on util methods tests', () => {
         tenant,
         {
           ...wellConfiguredSsoConnector,
+          domains: ['logto.io'],
           syncProfile: false,
         },
         {
@@ -301,10 +311,15 @@ describe('Single sign on util methods tests', () => {
       findUserByEmailMock.mockResolvedValueOnce(null);
 
       await expect(async () =>
-        handleSsoAuthentication(mockContext, tenant, mockSsoConnector, {
-          issuer: mockIssuer,
-          userInfo: mockSsoUserInfo,
-        })
+        handleSsoAuthentication(
+          mockContext,
+          tenant,
+          { ...mockSsoConnector, domains: ['logto.io'] },
+          {
+            issuer: mockIssuer,
+            userInfo: mockSsoUserInfo,
+          }
+        )
       ).rejects.toMatchObject(
         new RequestError(
           {
@@ -314,6 +329,116 @@ describe('Single sign on util methods tests', () => {
           {}
         )
       );
+      expect(findUserByEmailMock).toBeCalledWith(mockSsoUserInfo.email);
+    });
+
+    it('should sign in a linked identity regardless of the connector domains', async () => {
+      findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce({
+        id: 'ssoIdentityId',
+        userId: 'foo',
+        issuer: mockIssuer,
+      });
+
+      await expect(
+        handleSsoAuthentication(
+          mockContext,
+          tenant,
+          { ...wellConfiguredSsoConnector, domains: [] },
+          { issuer: mockIssuer, userInfo: mockSsoUserInfo }
+        )
+      ).resolves.toBe('foo');
+      expect(findUserByEmailMock).not.toBeCalled();
+    });
+
+    it('should sign in an OIDC identity linked through another connector', async () => {
+      findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce({
+        id: 'ssoIdentityId',
+        userId: 'foo',
+        issuer: mockIssuer,
+        ssoConnectorId: 'other-connector',
+      });
+
+      await expect(
+        handleSsoAuthentication(mockContext, tenant, wellConfiguredSsoConnector, {
+          issuer: mockIssuer,
+          userInfo: mockSsoUserInfo,
+        })
+      ).resolves.toBe('foo');
+    });
+
+    it('should sign in a SAML identity linked through the same connector', async () => {
+      findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce({
+        id: 'ssoIdentityId',
+        userId: 'foo',
+        issuer: mockIssuer,
+        ssoConnectorId: mockSamlSsoConnector.id,
+      });
+
+      await expect(
+        handleSsoAuthentication(mockContext, tenant, mockSamlSsoConnector, {
+          issuer: mockIssuer,
+          userInfo: mockSsoUserInfo,
+        })
+      ).resolves.toBe('foo');
+    });
+
+    it('should refuse a SAML identity linked through another connector', async () => {
+      findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce({
+        id: 'ssoIdentityId',
+        userId: 'foo',
+        issuer: mockIssuer,
+        ssoConnectorId: 'other-connector',
+      });
+
+      await expect(
+        handleSsoAuthentication(mockContext, tenant, mockSamlSsoConnector, {
+          issuer: mockIssuer,
+          userInfo: mockSsoUserInfo,
+        })
+      ).rejects.toMatchError(
+        new RequestError({
+          code: 'user.enterprise_sso_identity_not_exists',
+          status: 404,
+          ssoConnectorId: mockSamlSsoConnector.id,
+        })
+      );
+      expect(updateUserSsoIdentityMock).not.toBeCalled();
+      expect(updateUserMock).not.toBeCalled();
+    });
+
+    it.each([{ domains: ['foo.com'] }, { domains: [] }])(
+      'should not link by email when the connector domains are $domains',
+      async ({ domains }) => {
+        findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce(null);
+
+        await expect(
+          handleSsoAuthentication(
+            mockContext,
+            tenant,
+            { ...wellConfiguredSsoConnector, domains },
+            { issuer: mockIssuer, userInfo: mockSsoUserInfo }
+          )
+        ).rejects.toMatchObject(
+          new RequestError({ code: 'user.identity_not_exist', status: 422 }, {})
+        );
+        expect(findUserByEmailMock).not.toBeCalled();
+        expect(insertUserSsoIdentityMock).not.toBeCalled();
+      }
+    );
+
+    it('should match the email domain case-insensitively', async () => {
+      findUserSsoIdentityBySsoIdentityIdMock.mockResolvedValueOnce(null);
+      findUserByEmailMock.mockResolvedValueOnce({ id: 'foo' });
+
+      await expect(
+        handleSsoAuthentication(
+          mockContext,
+          tenant,
+          { ...wellConfiguredSsoConnector, domains: ['LOGTO.io'] },
+          { issuer: mockIssuer, userInfo: { ...mockSsoUserInfo, email: 'Foo@Logto.IO' } }
+        )
+      ).resolves.toBe('foo');
+      expect(findUserByEmailMock).toBeCalledWith('Foo@Logto.IO');
     });
   });
 
@@ -353,6 +478,19 @@ describe('Single sign on util methods tests', () => {
         issuer: mockIssuer,
         detail: mockSsoUserInfo,
       });
+    });
+
+    it('should reject an email that is already in use', async () => {
+      hasUserWithEmailMock.mockResolvedValueOnce(true);
+
+      await expect(
+        registerWithSsoAuthentication(mockContext, tenant, {
+          connectorId: wellConfiguredSsoConnector.id,
+          issuer: mockIssuer,
+          userInfo: mockSsoUserInfo,
+        })
+      ).rejects.toMatchError(new RequestError({ code: 'user.email_already_in_use', status: 422 }));
+      expect(insertUserMock).not.toBeCalled();
     });
   });
 
@@ -519,6 +657,114 @@ describe('Single sign on util methods tests', () => {
         }
       );
       expect(deleteIdpInitiatedSamlSsoSessionMock).toBeCalledWith(samlSsoSessionId);
+    });
+
+    it('should assign the assertion email as unverifiedEmail if email sync is disabled', async () => {
+      findIdpInitiatedSamlSsoSessionMock.mockResolvedValueOnce({
+        id: samlSsoSessionId,
+        connectorId: mockSamlSsoConnector.id,
+        expiresAt: Date.now() + 1000 * 60 * 10,
+        assertionContent: {
+          nameID: mockSsoUserInfo.id,
+          attributes: { email: mockSsoUserInfo.email },
+        },
+      });
+
+      await getSsoAuthorizationUrl(
+        mockContextWithIdpInitiatedSsoSession,
+        tenant,
+        {
+          ...mockSamlSsoConnector,
+          config: { ...mockSamlSsoConnector.config, disableEmailSync: true },
+        },
+        payload
+      );
+
+      expect(assignSingleSignOnSessionResultMock).toBeCalledWith(
+        mockContextWithIdpInitiatedSsoSession,
+        mockProvider,
+        {
+          connectorId: mockSamlSsoConnector.id,
+          ...payload,
+          userInfo: { id: mockSsoUserInfo.id, unverifiedEmail: mockSsoUserInfo.email },
+        }
+      );
+    });
+  });
+
+  describe('getSsoAuthorizationUrl tests with signed AuthnRequest', () => {
+    const payload = {
+      state: 'state',
+      redirectUri: 'https://example.com',
+    };
+
+    const samlAuthorizationUrl = 'https://saml-connector/sso';
+
+    const signingSamlSsoConnector = {
+      ...mockSamlSsoConnector,
+      config: { ...mockSamlSsoConnector.config, signAuthnRequest: true },
+    };
+
+    const mockSigningKey = {
+      id: 'signing-key-id',
+      tenantId: 'mock-tenant',
+      ssoConnectorId: signingSamlSsoConnector.id,
+      privateKey: 'mock-private-key',
+      certificate: 'mock-certificate',
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_800_000_000_000,
+      active: true,
+    };
+
+    beforeEach(() => {
+      // Reset drains `mockResolvedValueOnce` values queued (but unconsumed) by earlier describe
+      // blocks — `jest.clearAllMocks()` does not.
+      getAuthorizationUrlMock.mockReset().mockResolvedValueOnce(samlAuthorizationUrl);
+    });
+
+    it('should inject the active signing key when signAuthnRequest is on', async () => {
+      findActiveSigningKeyBySsoConnectorIdMock.mockResolvedValueOnce(mockSigningKey);
+
+      await expect(
+        getSsoAuthorizationUrl(mockContext, tenant, signingSamlSsoConnector, payload)
+      ).resolves.toBe(samlAuthorizationUrl);
+
+      expect(findActiveSigningKeyBySsoConnectorIdMock).toBeCalledWith(signingSamlSsoConnector.id);
+      expect(setSigningCredentialMock).toBeCalledWith({
+        certificate: mockSigningKey.certificate,
+        privateKey: mockSigningKey.privateKey,
+      });
+      // The credential must be injected before the authorization URL (AuthnRequest) is built.
+      expect(setSigningCredentialMock.mock.invocationCallOrder[0]).toBeLessThan(
+        getAuthorizationUrlMock.mock.invocationCallOrder[0]!
+      );
+    });
+
+    it('should fail closed when signAuthnRequest is on but no active key exists', async () => {
+      findActiveSigningKeyBySsoConnectorIdMock.mockResolvedValueOnce(null);
+
+      await expect(
+        getSsoAuthorizationUrl(mockContext, tenant, signingSamlSsoConnector, payload)
+      ).rejects.toThrow(
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+        expect.objectContaining({ status: 500, code: 'single_sign_on.sso_signing_unavailable' })
+      );
+
+      expect(mockContext.mockAppend).toBeCalledWith({
+        ssoConnectorId: signingSamlSsoConnector.id,
+        reason: 'sp_signing_key_missing',
+      });
+      expect(setSigningCredentialMock).not.toBeCalled();
+      expect(getAuthorizationUrlMock).not.toBeCalled();
+    });
+
+    it('should not load the signing key when signAuthnRequest is off', async () => {
+      await expect(
+        getSsoAuthorizationUrl(mockContext, tenant, mockSamlSsoConnector, payload)
+      ).resolves.toBe(samlAuthorizationUrl);
+
+      expect(findActiveSigningKeyBySsoConnectorIdMock).not.toBeCalled();
+      expect(setSigningCredentialMock).not.toBeCalled();
     });
   });
 });

@@ -20,7 +20,7 @@ const mfa = {
   send_to_phone: 'Wyślij do {{identifier}}',
   onboarding: 'Włącz weryfikację dwuetapową',
   onboarding_description:
-    'Chroń swoje konto za pomocą weryfikacji dwuetapowej. Wybierz jedną lub więcej metod: klucz dostępu, aplikacja uwierzytelniająca (OTP), kod weryfikacyjny SMS lub kody zapasowe.',
+    'Chroń swoje konto za pomocą weryfikacji dwuetapowej. Wybierz jedną lub więcej metod potwierdzania tożsamości podczas logowania.',
   enable_mfa: 'Włącz weryfikację dwuetapową',
   add_mfa_factors: 'Dodaj weryfikację dwuetapową',
   add_mfa_description:
@@ -70,9 +70,16 @@ const mfa = {
   verify_via_passkey: 'Zweryfikuj za pomocą klucza dostępu',
   verify_via_passkey_description:
     'Użyj klucza dostępu do weryfikacji za pomocą hasła urządzenia lub biometrii, skanowania kodu QR lub użycia klucza bezpieczeństwa USB, takiego jak YubiKey.',
+  trust_this_device_title: 'Ufaj temu urządzeniu',
+  trust_this_device_description:
+    'Podczas kolejnych logowań na tym urządzeniu możesz pominąć weryfikację MFA.',
+  trust_this_device_one: 'Ufaj temu urządzeniu przez {{count}} dzień',
+  trust_this_device_two: 'Ufaj temu urządzeniu przez {{count}} dni',
+  trust_this_device_few: 'Ufaj temu urządzeniu przez {{count}} dni',
+  trust_this_device_many: 'Ufaj temu urządzeniu przez {{count}} dni',
+  trust_this_device_other: 'Ufaj temu urządzeniu przez {{count}} dnia',
   secret_key_copied: 'Skopiowano klucz prywatny.',
   backup_code_copied: 'Skopiowano kod zapasowy.',
-  webauthn_not_ready: 'WebAuthn nie jest jeszcze gotowy. Spróbuj ponownie później.',
   webauthn_not_supported: 'WebAuthn nie jest obsługiwane w tej przeglądarce.',
   webauthn_failed_to_create: 'Nie udało się utworzyć. Spróbuj ponownie.',
   webauthn_failed_to_verify: 'Nie udało się zweryfikować. Spróbuj ponownie.',

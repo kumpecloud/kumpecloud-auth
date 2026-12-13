@@ -1,5 +1,11 @@
+/* eslint-disable max-lines -- Account MFA route scenarios are kept together. */
 import { UserScope } from '@logto/core-kit';
-import { AccountCenterControlValue, MfaFactor, type User } from '@logto/schemas';
+import {
+  AccountCenterControlValue,
+  MfaFactor,
+  MfaVerificationCodeEnrollment,
+  type User,
+} from '@logto/schemas';
 import { createMockUtils, pickDefault } from '@logto/shared/esm';
 
 import {
@@ -8,7 +14,8 @@ import {
   mockUserTotpMfaVerification,
   mockUserWebAuthnMfaVerification,
 } from '#src/__mocks__/index.js';
-import { EnvSet } from '#src/env-set/index.js';
+import koaErrorHandler from '#src/middleware/koa-error-handler.js';
+import koaI18next from '#src/middleware/koa-i18next.js';
 import type Queries from '#src/tenants/Queries.js';
 import { MockTenant, type Partial2 } from '#src/test-utils/tenant.js';
 import { createRequester } from '#src/utils/test-utils.js';
@@ -18,10 +25,20 @@ const { mockEsmWithActual } = createMockUtils(jest);
 
 const mockValidateTotpSecret = jest.fn();
 const mockValidateTotpToken = jest.fn();
+const { id, createdAt, ...mockWebAuthnBindMfa } = mockUserWebAuthnMfaVerification;
+
+const mockBuildVerificationRecordByIdAndType = jest.fn(async () => ({
+  isVerified: true,
+  toBindMfa: () => mockWebAuthnBindMfa,
+}));
 
 await mockEsmWithActual('#src/libraries/verification-helpers/totp-validation.js', () => ({
   validateTotpSecret: mockValidateTotpSecret,
   validateTotpToken: mockValidateTotpToken,
+}));
+
+await mockEsmWithActual('#src/libraries/verification.js', () => ({
+  buildVerificationRecordByIdAndType: mockBuildVerificationRecordByIdAndType,
 }));
 
 const mockedQueries = {
@@ -48,11 +65,17 @@ const { findDefaultSignInExperience } = mockedQueries.signInExperiences;
 
 const accountMfaRoutes = await pickDefault(import('./mfa-verifications.js'));
 
-const originalIsDevFeaturesEnabled = EnvSet.values.isDevFeaturesEnabled;
+const getLastUpdatePayload = () => updateUserById.mock.calls.at(-1)?.[1];
+
+const expectUpdatedMfaEnabled = (enabled: boolean) => {
+  const updatePayload = getLastUpdatePayload();
+  expect(updatePayload?.logtoConfig).toMatchObject({ mfa: { enabled } });
+};
 
 describe('account mfa verification routes', () => {
   const tenantContext = new MockTenant(undefined, mockedQueries);
   const accountRequest = createRequester({
+    middlewares: [koaI18next(), koaErrorHandler()],
     authedRoutes: [
       (router) => {
         router.use(async (ctx, next) => {
@@ -85,9 +108,6 @@ describe('account mfa verification routes', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
-    // eslint-disable-next-line @silverhand/fp/no-mutation -- Restore EnvSet after each feature-gate test.
-    (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled =
-      originalIsDevFeaturesEnabled;
   });
 
   describe('PUT /api/my-account/mfa-verifications/totp', () => {
@@ -121,6 +141,7 @@ describe('account mfa verification routes', () => {
           mfaVerifications: [expect.any(Object)],
         })
       );
+      expectUpdatedMfaEnabled(true);
       expect(replacedTotpVerification).toEqual(
         expect.objectContaining({
           type: MfaFactor.TOTP,
@@ -154,6 +175,7 @@ describe('account mfa verification routes', () => {
           ],
         })
       );
+      expectUpdatedMfaEnabled(true);
     });
 
     it('should return 400 for an invalid totp secret', async () => {
@@ -183,11 +205,248 @@ describe('account mfa verification routes', () => {
     });
   });
 
+  describe('POST /api/my-account/mfa-verifications backup codes', () => {
+    it('replaces an exhausted backup code record when generating new codes', async () => {
+      const exhaustedBackupCode = {
+        id: 'exhausted-backup-code',
+        createdAt: '2024-01-01T00:00:00.000Z',
+        type: MfaFactor.BackupCode as const,
+        codes: [{ code: '0123456789', usedAt: '2024-01-02T00:00:00.000Z' }],
+      };
+
+      findUserById.mockResolvedValueOnce({
+        ...mockUser,
+        mfaVerifications: [mockUserTotpMfaVerification, exhaustedBackupCode],
+      });
+      findDefaultSignInExperience.mockResolvedValueOnce({
+        ...mockSignInExperience,
+        mfa: { ...mockSignInExperience.mfa, factors: [MfaFactor.BackupCode] },
+      });
+
+      const codes = Array.from({ length: 10 }, (_, index) => index.toString(16).padStart(10, '0'));
+      const response = await accountRequest.post('/my-account/mfa-verifications').send({
+        type: MfaFactor.BackupCode,
+        codes,
+      });
+
+      expect(response.status).toBe(204);
+
+      const updatedMfaVerifications = getLastUpdatePayload()?.mfaVerifications ?? [];
+      expect(updatedMfaVerifications).toHaveLength(2);
+      expect(updatedMfaVerifications.some(({ id }) => id === exhaustedBackupCode.id)).toBe(false);
+      expect(updatedMfaVerifications).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: MfaFactor.TOTP }),
+          expect.objectContaining({
+            type: MfaFactor.BackupCode,
+            codes: codes.map((code) => expect.objectContaining({ code })),
+          }),
+        ])
+      );
+      expectUpdatedMfaEnabled(true);
+    });
+
+    it('rejects adding backup codes when user only has an email verification code MFA record', async () => {
+      findUserById.mockResolvedValueOnce({
+        ...mockUser,
+        mfaVerifications: [
+          {
+            id: 'email-mfa',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            type: MfaFactor.EmailVerificationCode,
+          },
+        ],
+      });
+      findDefaultSignInExperience.mockResolvedValueOnce({
+        ...mockSignInExperience,
+        mfa: { ...mockSignInExperience.mfa, factors: [MfaFactor.BackupCode] },
+      });
+
+      const codes = Array.from({ length: 10 }, (_, index) => index.toString(16).padStart(10, '0'));
+      const response = await accountRequest.post('/my-account/mfa-verifications').send({
+        type: MfaFactor.BackupCode,
+        codes,
+      });
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ code: 'session.mfa.backup_code_can_not_be_alone' });
+      expect(updateUserById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /api/my-account/mfa-verifications email and phone verification codes', () => {
+    const mockCodeFactorsEnabled = () => {
+      findDefaultSignInExperience.mockResolvedValueOnce({
+        ...mockSignInExperience,
+        mfa: {
+          ...mockSignInExperience.mfa,
+          factors: [MfaFactor.EmailVerificationCode, MfaFactor.PhoneVerificationCode],
+        },
+      });
+    };
+
+    it.each([MfaFactor.EmailVerificationCode, MfaFactor.PhoneVerificationCode])(
+      'enrolls %s for the primary identifier',
+      async (type) => {
+        findUserById.mockResolvedValueOnce({
+          ...mockUser,
+          mfaVerifications: [mockUserTotpMfaVerification],
+        });
+        mockCodeFactorsEnabled();
+
+        const response = await accountRequest.post('/my-account/mfa-verifications').send({ type });
+
+        expect(response.status).toBe(204);
+        expect(getLastUpdatePayload()?.mfaVerifications).toMatchObject([
+          mockUserTotpMfaVerification,
+          { type },
+        ]);
+        expectUpdatedMfaEnabled(true);
+      }
+    );
+
+    it('rejects enrolling a factor the user already has', async () => {
+      findUserById.mockResolvedValueOnce({
+        ...mockUser,
+        mfaVerifications: [
+          {
+            id: 'email-mfa',
+            createdAt: new Date().toISOString(),
+            type: MfaFactor.EmailVerificationCode,
+          },
+        ],
+      });
+      mockCodeFactorsEnabled();
+
+      const response = await accountRequest
+        .post('/my-account/mfa-verifications')
+        .send({ type: MfaFactor.EmailVerificationCode });
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ code: 'user.email_mfa_already_in_use' });
+      expect(updateUserById).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        MfaFactor.EmailVerificationCode,
+        { primaryEmail: null },
+        'user.email_mfa_requires_primary_email',
+      ],
+      [
+        MfaFactor.PhoneVerificationCode,
+        { primaryPhone: null },
+        'user.phone_mfa_requires_primary_phone',
+      ],
+    ] as const)(
+      'rejects enrolling %s without the primary identifier',
+      async (type, profile, code) => {
+        // The other identifier stays, so a check of the wrong one would pass.
+        findUserById.mockResolvedValueOnce({ ...mockUser, ...profile });
+        mockCodeFactorsEnabled();
+
+        const response = await accountRequest.post('/my-account/mfa-verifications').send({ type });
+
+        expect(response.status).toBe(422);
+        expect(response.body).toMatchObject({ code });
+        expect(updateUserById).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects enrolling a factor the sign-in experience does not enable', async () => {
+      findDefaultSignInExperience.mockResolvedValueOnce({
+        ...mockSignInExperience,
+        mfa: { ...mockSignInExperience.mfa, factors: [MfaFactor.PhoneVerificationCode] },
+      });
+
+      const response = await accountRequest
+        .post('/my-account/mfa-verifications')
+        .send({ type: MfaFactor.EmailVerificationCode });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ code: 'session.mfa.mfa_factor_not_enabled' });
+      expect(updateUserById).not.toHaveBeenCalled();
+    });
+
+    it('enrolls in explicit enrollment mode', async () => {
+      findDefaultSignInExperience.mockResolvedValueOnce({
+        ...mockSignInExperience,
+        mfa: {
+          ...mockSignInExperience.mfa,
+          factors: [MfaFactor.EmailVerificationCode],
+          verificationCodeEnrollment: MfaVerificationCodeEnrollment.Explicit,
+        },
+      });
+
+      const response = await accountRequest
+        .post('/my-account/mfa-verifications')
+        .send({ type: MfaFactor.EmailVerificationCode });
+
+      expect(response.status).toBe(204);
+      expect(getLastUpdatePayload()?.mfaVerifications).toMatchObject([
+        { type: MfaFactor.EmailVerificationCode },
+      ]);
+      expectUpdatedMfaEnabled(true);
+    });
+  });
+
+  describe('GET /api/my-account/mfa-verifications', () => {
+    it('should not expose the stored WebAuthn credential', async () => {
+      findUserById.mockResolvedValueOnce({
+        ...mockUser,
+        mfaVerifications: [
+          {
+            ...mockUserWebAuthnMfaVerification,
+            rpId: 'auth.example.com',
+            transports: ['internal'],
+            counter: 7,
+          },
+        ],
+      });
+
+      const response = await accountRequest.get('/my-account/mfa-verifications');
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual([
+        {
+          id: mockUserWebAuthnMfaVerification.id,
+          type: MfaFactor.WebAuthn,
+          createdAt: mockUserWebAuthnMfaVerification.createdAt,
+          agent: 'agent',
+        },
+      ]);
+    });
+  });
+
+  describe('GET /api/my-account/mfa-verifications/backup-codes', () => {
+    it('returns the usable backup code record when an exhausted record also exists', async () => {
+      const exhaustedBackupCode = {
+        id: 'exhausted-backup-code',
+        createdAt: '2024-01-01T00:00:00.000Z',
+        type: MfaFactor.BackupCode as const,
+        codes: [{ code: '0123456789', usedAt: '2024-01-02T00:00:00.000Z' }],
+      };
+      const usableBackupCode = {
+        id: 'usable-backup-code',
+        createdAt: '2024-02-01T00:00:00.000Z',
+        type: MfaFactor.BackupCode as const,
+        codes: [{ code: '0123456789' }, { code: '9876543210', usedAt: '2024-02-02T00:00:00.000Z' }],
+      };
+
+      findUserById.mockResolvedValueOnce({
+        ...mockUser,
+        mfaVerifications: [exhaustedBackupCode, usableBackupCode],
+      });
+
+      const response = await accountRequest.get('/my-account/mfa-verifications/backup-codes');
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ codes: usableBackupCode.codes });
+    });
+  });
+
   describe('POST /api/my-account/mfa-verifications passkey permission and binding', () => {
     it('should allow WebAuthn binding when passkeySignIn.enabled is true (without MFA factor)', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
       findDefaultSignInExperience.mockResolvedValueOnce({
         ...mockSignInExperience,
         mfa: { ...mockSignInExperience.mfa, factors: [] },
@@ -199,16 +458,12 @@ describe('account mfa verification routes', () => {
         newIdentifierVerificationRecordId: 'fake_record_id',
       });
 
-      // Binding check passed — findDefaultSignInExperience was reached
+      expect(response.status).toBe(204);
       expect(findDefaultSignInExperience).toHaveBeenCalled();
-      // Error is from verification record lookup, not binding check
-      expect(response.body).not.toHaveProperty('code', 'session.mfa.mfa_factor_not_enabled');
+      expect(getLastUpdatePayload()).not.toHaveProperty('logtoConfig');
     });
 
     it('should reject WebAuthn binding when both mfa.factors and passkeySignIn.enabled are off', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
       findDefaultSignInExperience.mockResolvedValueOnce({
         ...mockSignInExperience,
         mfa: { ...mockSignInExperience.mfa, factors: [] },
@@ -224,10 +479,7 @@ describe('account mfa verification routes', () => {
       expect(findDefaultSignInExperience).toHaveBeenCalled();
     });
 
-    it('should use fields.passkey for WebAuthn permission when isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should use fields.passkey for WebAuthn permission', async () => {
       const passkeyRequest = createRequester({
         authedRoutes: [
           (router) => {
@@ -264,16 +516,13 @@ describe('account mfa verification routes', () => {
         newIdentifierVerificationRecordId: 'fake_record_id',
       });
 
-      // Permission check passed — findDefaultSignInExperience was reached
+      expect(response.status).toBe(204);
+      expectUpdatedMfaEnabled(true);
+      // Permission check passed, and WebAuthn is treated as MFA when enabled in MFA factors.
       expect(findDefaultSignInExperience).toHaveBeenCalled();
-      // Error is from verification record lookup, not permission check
-      expect(response.body).not.toHaveProperty('code', 'account_center.field_not_editable');
     });
 
-    it('should fall back to fields.mfa for non-WebAuthn types even when isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should fall back to fields.mfa for non-WebAuthn types', async () => {
       const response = await accountRequest.post('/my-account/mfa-verifications').send({
         type: MfaFactor.TOTP,
         secret: 'totp_secret',
@@ -281,14 +530,12 @@ describe('account mfa verification routes', () => {
 
       // Uses fields.mfa which is Edit, so permission passes; TOTP is in factors
       expect(response.status).toBe(204);
+      expectUpdatedMfaEnabled(true);
     });
   });
 
   describe('PATCH /api/my-account/mfa-verifications/:id/name passkey permission', () => {
-    it('should use fields.passkey for permission when isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should use fields.passkey for permission', async () => {
       const passkeyRequest = createRequester({
         authedRoutes: [
           (router) => {
@@ -327,10 +574,7 @@ describe('account mfa verification routes', () => {
       expect(response.status).toBe(200);
     });
 
-    it('should reject when passkey field is not editable with isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should reject when passkey field is not editable', async () => {
       const passkeyRequest = createRequester({
         authedRoutes: [
           (router) => {
@@ -366,10 +610,7 @@ describe('account mfa verification routes', () => {
   });
 
   describe('DELETE /api/my-account/mfa-verifications/:id passkey permission', () => {
-    it('should use fields.passkey for WebAuthn verification deletion when isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should use fields.passkey for WebAuthn verification deletion', async () => {
       const passkeyRequest = createRequester({
         authedRoutes: [
           (router) => {
@@ -408,10 +649,7 @@ describe('account mfa verification routes', () => {
       expect(response.status).toBe(204);
     });
 
-    it('should use fields.mfa for non-WebAuthn verification deletion when isDevFeaturesEnabled', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
+    it('should use fields.mfa for non-WebAuthn verification deletion', async () => {
       findUserById.mockResolvedValueOnce({
         ...mockUser,
         mfaVerifications: [mockUserTotpMfaVerification],
@@ -423,12 +661,16 @@ describe('account mfa verification routes', () => {
 
       // Fields.mfa = Edit, so should pass
       expect(response.status).toBe(204);
+      expect(updateUserById).toHaveBeenCalledWith(
+        mockUser.id,
+        expect.objectContaining({
+          mfaVerifications: [],
+        })
+      );
+      expect(getLastUpdatePayload()).not.toHaveProperty('logtoConfig');
     });
 
     it('should reject WebAuthn deletion when passkey field is not editable', async () => {
-      // eslint-disable-next-line @silverhand/fp/no-mutation -- Toggle EnvSet for this feature-gate test.
-      (EnvSet.values as { isDevFeaturesEnabled: boolean }).isDevFeaturesEnabled = true;
-
       const passkeyRequest = createRequester({
         authedRoutes: [
           (router) => {
@@ -468,3 +710,4 @@ describe('account mfa verification routes', () => {
     });
   });
 });
+/* eslint-enable max-lines */

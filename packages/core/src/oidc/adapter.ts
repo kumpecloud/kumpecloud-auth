@@ -1,8 +1,10 @@
+import { ReservedScope, UserScope } from '@logto/core-kit';
 import type { CreateApplication } from '@logto/schemas';
 import {
   ApplicationType,
   accountCenterApplicationId,
   adminConsoleApplicationId,
+  adminTenantId,
   demoAppApplicationId,
   deviceDemoAppApplicationId,
 } from '@logto/schemas';
@@ -17,6 +19,7 @@ import { getTenantUrls } from '#src/env-set/utils.js';
 import type Queries from '#src/tenants/Queries.js';
 
 import { appLevelAccessControlMetadataKey } from './application-access-control.js';
+import { shouldTreatAsCimdClient } from './cimd/index.js';
 import { getConstantClientMetadata } from './utils.js';
 
 /**
@@ -60,6 +63,18 @@ const buildDemoAppClientMetadata = (envSet: EnvSet): AllClientMetadata => {
 };
 
 /**
+ * Built-in device demo app is restricted to basic OIDC scopes because Device Flow does not
+ * validate a `redirect_uri` — an unrestricted built-in client could be abused to request
+ * sensitive user scopes or organization access on any tenant.
+ */
+const deviceDemoAppAllowedScopes = [
+  ReservedScope.OpenId,
+  ReservedScope.OfflineAccess,
+  UserScope.Profile,
+  UserScope.Email,
+] as const;
+
+/**
  * Real device flow clients (TVs, CLIs) cannot perform RP-Initiated Logout because they have no
  * browser redirect capability — they can only revoke tokens locally.
  *
@@ -76,6 +91,7 @@ const buildDeviceDemoAppClientMetadata = (envSet: EnvSet): AllClientMetadata => 
     ...getConstantClientMetadata(envSet, ApplicationType.Native, { isDeviceFlow: true }),
     client_id: deviceDemoAppApplicationId,
     client_name: 'Device Flow Preview',
+    scope: deviceDemoAppAllowedScopes.join(' '),
     post_logout_redirect_uris: urlStrings,
   };
 };
@@ -149,6 +165,7 @@ export default function postgresAdapter(
     const reject = async () => {
       throw new Error('Not implemented');
     };
+
     const transpileClient = (
       {
         id: client_id,
@@ -177,13 +194,30 @@ export default function postgresAdapter(
       upsert: reject,
       find: async (id) => {
         if (id === demoAppApplicationId) {
+          if (envSet.tenantId === adminTenantId && !EnvSet.values.isMultiTenancy) {
+            return;
+          }
+
           return buildDemoAppClientMetadata(envSet);
         }
         if (id === accountCenterApplicationId) {
           return buildAccountCenterClientMetadata(envSet);
         }
         if (id === deviceDemoAppApplicationId) {
+          if (envSet.tenantId === adminTenantId) {
+            return;
+          }
+
           return buildDeviceDemoAppClientMetadata(envSet);
+        }
+
+        /**
+         * A CIMD client ID is a URL and can never name a registered application, so resolution is
+         * handed over to the provider's native CIMD resolver without a database lookup — every
+         * other identifier keeps folding its lookup failures into `invalid_client`.
+         */
+        if (shouldTreatAsCimdClient(envSet, id)) {
+          return;
         }
 
         const application = await tryThat(
@@ -217,7 +251,18 @@ export default function postgresAdapter(
     find: async (id) => findPayloadById(modelName, id),
     findByUserCode: async (userCode) => findPayloadByUserCode(modelName, userCode),
     findByUid: async (uid) => findPayloadByUid(modelName, uid),
-    consume: async (id) => consumeInstanceById(modelName, id),
+    consume: async (id) => {
+      if (await consumeInstanceById(modelName, id)) {
+        return;
+      }
+
+      // The provider ignores this method's result and checks `consumed` only on the instance it read
+      // earlier, so throw the error it raises for an already consumed one. Unlike that path, this
+      // does not revoke the grant.
+      throw modelName === 'PushedAuthorizationRequest'
+        ? new errors.InvalidRequestUri('request_uri is invalid, expired, or was already used')
+        : new errors.InvalidGrant(`${modelName} already consumed or no longer exists`);
+    },
     destroy: async (id) => destroyInstanceById(modelName, id),
     revokeByGrantId: async (grantId) => revokeInstanceByGrantId(modelName, grantId),
   };

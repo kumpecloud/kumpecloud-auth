@@ -5,9 +5,7 @@ import type {
   UserMfaVerificationResponse,
   UserProfileResponse,
 } from '@logto/schemas';
-import { AccountCenterControlValue, MfaFactor } from '@logto/schemas';
-
-import { isDevFeaturesEnabled } from '@ac/constants/env';
+import { AccountCenterControlValue, MfaFactor, resolveUserMfaFactors } from '@logto/schemas';
 
 import { getProfileFieldControlKey } from './profile-field-control';
 import { getAvailableSocialConnectors } from './social-connector.js';
@@ -16,7 +14,7 @@ type SecurityPageSettings = Pick<AccountCenter, 'enabled' | 'fields' | 'deleteAc
 type SecurityPageExperienceSettings = Pick<SignInExperienceResponse, 'socialConnectors' | 'mfa'> &
   Partial<Pick<SignInExperienceResponse, 'passkeySignIn'>>;
 
-const isVisibleField = (value?: AccountCenterControlValue): boolean =>
+export const isVisibleField = (value?: AccountCenterControlValue): boolean =>
   value !== undefined && value !== AccountCenterControlValue.Off;
 
 const isReadableField = (value?: AccountCenterControlValue): boolean =>
@@ -34,7 +32,7 @@ export const hasVisibleSocialSection = (
 
 export const isPasskeySignInEnabled = (
   experienceSettings?: SecurityPageExperienceSettings
-): boolean => isDevFeaturesEnabled && Boolean(experienceSettings?.passkeySignIn?.enabled);
+): boolean => Boolean(experienceSettings?.passkeySignIn?.enabled);
 
 /**
  * Whether a WebAuthn passkey credential can be registered or managed. Mirrors the backend binding
@@ -83,21 +81,39 @@ export const hasVisiblePasskeySection = (
 ): boolean => isVisibleField(passkeyControl) && isPasskeySignInEnabled(experienceSettings);
 
 /**
- * Whether the user has configured a verification method that counts as a real second factor.
- * When passkey sign-in is enabled, a WebAuthn credential acts as a sign-in passkey rather than a
- * dedicated second factor, so it is excluded here. This mirrors the backend's additional-MFA
- * suggestion logic, which does not treat WebAuthn as a standalone MFA factor while passkey sign-in
- * is on.
+ * Whether the user has a usable verification method that counts as a real second factor.
+ *
+ * Follows the backend's rule in `resolveUserMfaFactors`, which decides when the email / phone
+ * factors count. Backup codes count only while unused codes remain. When passkey sign-in is
+ * enabled, a WebAuthn credential acts as a sign-in passkey rather than a dedicated second factor,
+ * so it is excluded here.
  */
 export const hasConfiguredSecondFactor = (
   mfaVerifications: UserMfaVerificationResponse | undefined,
-  experienceSettings?: SecurityPageExperienceSettings
+  experienceSettings?: SecurityPageExperienceSettings,
+  userInfo?: Partial<UserProfileResponse>
 ): boolean => {
-  const verifications = mfaVerifications ?? [];
-  if (isPasskeySignInEnabled(experienceSettings)) {
-    return verifications.some((verification) => verification.type !== MfaFactor.WebAuthn);
+  if (!experienceSettings) {
+    return false;
   }
-  return verifications.length > 0;
+
+  const isPasskeySignInOn = isPasskeySignInEnabled(experienceSettings);
+  const storedFactors = (mfaVerifications ?? [])
+    .filter(
+      (verification) =>
+        !(isPasskeySignInOn && verification.type === MfaFactor.WebAuthn) &&
+        (verification.type !== MfaFactor.BackupCode || (verification.remainCodes ?? 0) > 0)
+    )
+    .map(({ type }) => type);
+
+  return (
+    resolveUserMfaFactors({
+      mfaSettings: experienceSettings.mfa,
+      storedFactors,
+      hasPrimaryEmail: userInfo?.hasPrimaryEmail ?? Boolean(userInfo?.primaryEmail),
+      hasPrimaryPhone: userInfo?.hasPrimaryPhone ?? Boolean(userInfo?.primaryPhone),
+    }).length > 0
+  );
 };
 
 export const hasVisibleSecuritySection = (
@@ -108,7 +124,17 @@ export const hasVisibleSecuritySection = (
     return false;
   }
 
-  const { username, email, phone, password, social, mfa, passkey } = accountCenterSettings.fields;
+  const {
+    username,
+    email,
+    phone,
+    password,
+    social,
+    mfa,
+    passkey,
+    trustedDevice,
+    personalAccessToken,
+  } = accountCenterSettings.fields;
   const hasDeleteAccountUrl = Boolean(accountCenterSettings.deleteAccountUrl?.trim());
 
   return (
@@ -119,7 +145,9 @@ export const hasVisibleSecuritySection = (
     hasDeleteAccountUrl ||
     hasVisibleSocialSection(social, experienceSettings) ||
     hasVisibleMfaSection(mfa, experienceSettings) ||
-    hasVisiblePasskeySection(getPasskeyFieldControl(passkey, mfa), experienceSettings)
+    hasVisiblePasskeySection(getPasskeyFieldControl(passkey, mfa), experienceSettings) ||
+    isVisibleField(trustedDevice) ||
+    isVisibleField(personalAccessToken)
   );
 };
 

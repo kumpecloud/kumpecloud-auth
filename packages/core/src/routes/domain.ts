@@ -1,9 +1,17 @@
-import { Domains, ProductEvent, domainResponseGuard, domainSelectFields } from '@logto/schemas';
+import {
+  Domains,
+  ManagementApiScope,
+  ProductEvent,
+  domainResponseGuard,
+  domainSelectFields,
+  domainVerificationFilesGuard,
+} from '@logto/schemas';
 import { pick, trySafe } from '@silverhand/essentials';
 import { z } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import assertThat from '#src/utils/assert-that.js';
 
 import { EnvSet } from '../env-set/index.js';
@@ -16,7 +24,7 @@ export default function domainRoutes<T extends ManagementApiRouter>(
   ...[router, { id: tenantId, queries, libraries }]: RouterInitArgs<T>
 ) {
   const {
-    domains: { findAllDomains, findDomainById, findDomain },
+    domains: { findAllDomains, findDomainById, findDomain, updateDomainById },
   } = queries;
   const {
     domains: { syncDomainStatus, addDomain, deleteDomain, cleanupDomains },
@@ -52,6 +60,7 @@ export default function domainRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/domains',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({ response: domainResponseGuard.array(), status: 200 }),
     async (ctx, next) => {
       const domains = await findAllDomains();
@@ -72,6 +81,7 @@ export default function domainRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/domains/:id',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({
       params: z.object({ id: z.string() }),
       response: domainResponseGuard,
@@ -97,6 +107,46 @@ export default function domainRoutes<T extends ManagementApiRouter>(
       });
 
       ctx.body = pick(syncedDomain, ...domainSelectFields);
+
+      return next();
+    }
+  );
+
+  const verificationFilesPath = '/domains/:id/verification-files';
+
+  router.get(
+    verificationFilesPath,
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
+    koaGuard({
+      params: z.object({ id: z.string() }),
+      response: domainVerificationFilesGuard,
+      status: [200, 404],
+    }),
+    async (ctx, next) => {
+      const domain = await findDomainById(ctx.guard.params.id);
+
+      ctx.body = domain.verificationFiles;
+
+      return next();
+    }
+  );
+
+  router.put(
+    verificationFilesPath,
+    koaGuard({
+      params: z.object({ id: z.string() }),
+      body: z.object({ verificationFiles: domainVerificationFilesGuard }),
+      response: domainVerificationFilesGuard,
+      status: [200, 400, 404],
+    }),
+    async (ctx, next) => {
+      const { id } = ctx.guard.params;
+      const { verificationFiles } = ctx.guard.body;
+
+      await findDomainById(id);
+      const domain = await updateDomainById(id, { verificationFiles });
+
+      ctx.body = domain.verificationFiles;
 
       return next();
     }

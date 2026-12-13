@@ -13,6 +13,10 @@ const enterprise_sso_details = {
   custom_branding_title: 'Display',
   custom_branding_description:
     'Personalizza il nome e il logo visualizzati nel flusso di accesso Single Sign-On degli utenti finali. Quando vuoto, vengono utilizzati i valori predefiniti.',
+  custom_branding_visibility_notice:
+    'Il nome e il logo sono visibili a chiunque apra la pagina di accesso, a meno che "Mostra nomi e loghi dei connettori SSO prima della corrispondenza del dominio email" non sia disattivato nell\'esperienza di accesso. Non includere informazioni sensibili.',
+  custom_branding_console_sso_visibility_notice:
+    'Il nome e il logo potrebbero essere visibili nella pagina di accesso di Console prima che un dominio email corrisponda. Non includere informazioni sensibili.',
   email_domain_field_name: 'Dominio email aziendale',
   email_domain_field_description:
     "Gli utenti con questo dominio email possono utilizzare l'SSO per l'autenticazione. Verifica che il dominio appartenga all'azienda.",
@@ -121,6 +125,11 @@ const enterprise_sso_details = {
     'Il connettore Entra ID (OIDC) non restituisce il claim `email_verified`, il che significa che gli indirizzi email di Azure non sono garantiti come verificati. Per impostazione predefinita, Logto non sincronizzerà gli indirizzi email non verificati nel profilo utente. Abilita questa opzione solo se consideri attendibili tutti gli indirizzi email dal directory Entra ID.',
   trust_unverified_email_tip_oidc:
     "Il connettore OIDC potrebbe non restituire la claim `email_verified`, il che significa che gli indirizzi email dell'IdP non sono garantiti come verificati. Per impostazione predefinita, Logto non sincronizzerà gli indirizzi email non verificati nel profilo utente. Abilita questa opzione solo se consideri attendibili tutti gli indirizzi email dell'IdP.",
+  disable_email_sync: "Disattiva la sincronizzazione dell'email",
+  disable_email_sync_label:
+    "Non usare l'email dell'IdP come email principale né per collegare account",
+  disable_email_sync_tip:
+    "Le asserzioni SAML non contengono alcuno stato di verifica dell'email. Quando è attivo, l'attributo email mappato sopra viene comunque letto, ma Logto lo conserva solo nell'identità SSO come `unverifiedEmail`: non viene salvato come email principale né usato per collegare un account esistente. Il primo accesso crea un nuovo account senza indirizzo email, oppure viene rifiutato se la registrazione è disattivata.",
   offline_access: {
     label: 'Aggiorna il token di accesso',
     description:

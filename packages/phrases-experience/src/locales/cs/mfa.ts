@@ -20,7 +20,7 @@ const mfa = {
   send_to_phone: 'Poslat na {{identifier}}',
   onboarding: 'Zapnout dvoufázové ověření',
   onboarding_description:
-    'Chraň svůj účet pomocí dvoufázového ověření. Vyber jednu nebo více metod: Přístupový klíč, autentizační aplikace (OTP), ověřovací kód SMS nebo záložní kódy.',
+    'Chraň svůj účet pomocí dvoufázového ověření. Vyber jednu nebo více metod, kterými ověříš svou identitu při přihlášení.',
   enable_mfa: 'Zapnout dvoufázové ověření',
   add_mfa_factors: 'Přidat dvoufázové ověření',
   add_mfa_description:
@@ -69,9 +69,16 @@ const mfa = {
   verify_via_passkey: 'Ověřit pomocí přístupového klíče',
   verify_via_passkey_description:
     'Ověř se pomocí přístupového klíče zadáním hesla zařízení, biometrie, naskenováním QR kódu nebo použitím bezpečnostního USB klíče, např. YubiKey.',
+  trust_this_device_title: 'Důvěřovat tomuto zařízení',
+  trust_this_device_description:
+    'Při budoucím přihlašování na tomto zařízení můžete přeskočit vícefaktorové ověření.',
+  trust_this_device_one: 'Důvěřovat tomuto zařízení po dobu {{count}} dne',
+  trust_this_device_two: 'Důvěřovat tomuto zařízení po dobu {{count}} dnů',
+  trust_this_device_few: 'Důvěřovat tomuto zařízení po dobu {{count}} dnů',
+  trust_this_device_many: 'Důvěřovat tomuto zařízení po dobu {{count}} dne',
+  trust_this_device_other: 'Důvěřovat tomuto zařízení po dobu {{count}} dnů',
   secret_key_copied: 'Tajný klíč zkopírován.',
   backup_code_copied: 'Záložní kód zkopírován.',
-  webauthn_not_ready: 'WebAuthn ještě není připraven. Zkus to prosím později.',
   webauthn_not_supported: 'WebAuthn není v tomto prohlížeči podporován.',
   webauthn_failed_to_create: 'Nepodařilo se vytvořit. Zkus to prosím znovu.',
   webauthn_failed_to_verify: 'Nepodařilo se ověřit. Zkus to prosím znovu.',

@@ -7,14 +7,23 @@ import {
   userMfaDataKey,
   userMfaSettingsResponseGuard,
   jsonObjectGuard,
+  type User,
 } from '@logto/schemas';
 import { conditional } from '@silverhand/essentials';
 import { z } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
-import { pushUserPasswordToAMember, pushUpdatedUserToAMember } from '#src/libraries/amember-sync/outbound.js';
+import {
+  pushUserPasswordToAMember,
+  pushUpdatedUserToAMember,
+} from '#src/libraries/amember-sync/outbound.js';
+import {
+  isMfaRequiredByUser,
+  isNoSkipMfaPolicy,
+} from '#src/libraries/sign-in-experience/mfa-policy.js';
 import { buildUserPasswordPayloadFromPassword } from '#src/libraries/user.utils.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import { assertFirstPartyClient } from '#src/utils/assert-first-party-client.js';
 import assertThat from '#src/utils/assert-that.js';
 import { assertUserHasRemainingIdentifier, assertUsernameAllowed } from '#src/utils/user.js';
 
@@ -29,11 +38,16 @@ import identitiesRoutes from './identities.js';
 import logtoConfigRoutes from './logto-config.js';
 import mfaVerificationsRoutes from './mfa-verifications.js';
 import koaAccountCenter from './middlewares/koa-account-center.js';
+import accountPersonalAccessTokenRoutes from './personal-access-tokens.js';
 import accountSessionRoutes from './sessions.js';
 import thirdPartyTokensRoutes from './third-party-tokens.js';
+import accountTrustedDeviceRoutes from './trusted-device.js';
 import accountUserAssetsRoutes from './user-assets.js';
 import { getAccountCenterFilteredProfile, getScopedProfile } from './utils/get-scoped-profile.js';
-import { hasSecurityVerificationMethod } from './utils/has-security-verification-method.js';
+import {
+  assertIdentityVerified,
+  assertIdentityVerifiedIfRequired,
+} from './utils/identity-verification.js';
 
 export default function accountRoutes<T extends UserRouter>(...args: RouterInitArgs<T>) {
   const [router, { queries, libraries, id: tenantId }] = args;
@@ -46,6 +60,12 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
   const {
     users: { checkIdentifierCollision },
   } = libraries;
+
+  /** Whether the user cannot opt out of MFA verification on sign-in. */
+  const isMfaRequiredOnSignIn = async (user: Pick<User, 'id' | 'logtoConfig'>) => {
+    const { mfa } = await findDefaultSignInExperience();
+    return isNoSkipMfaPolicy(mfa.policy) || isMfaRequiredByUser(queries, mfa, user);
+  };
 
   router.use(koaAccountCenter(queries));
 
@@ -64,7 +84,7 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
         userId,
         ctx.accountCenter.gravatarEnabled
       );
-      ctx.body = getAccountCenterFilteredProfile(profile, ctx.accountCenter, user);
+      ctx.body = getAccountCenterFilteredProfile(profile, ctx.accountCenter, scopes, user);
       return next();
     }
   );
@@ -79,10 +99,10 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
         customData: jsonObjectGuard.optional(),
       }),
       response: userProfileResponseGuard.partial(),
-      status: [200, 400, 401, 422],
+      status: [200, 400, 401, 403, 422],
     }),
     async (ctx, next) => {
-      const { id: userId, scopes, identityVerified } = ctx.auth;
+      const { id: userId, scopes, clientId } = ctx.auth;
       const { body } = ctx.guard;
       const { name, avatar, username, customData } = body;
       const { fields } = ctx.accountCenter;
@@ -107,12 +127,10 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
       if (customData !== undefined) {
         assertThat(scopes.has(UserScope.CustomData), 'auth.unauthorized');
       }
+      await assertFirstPartyClient(queries, clientId);
 
       if (username !== undefined) {
-        assertThat(
-          identityVerified,
-          new RequestError({ code: 'verification_record.permission_denied', status: 401 })
-        );
+        assertIdentityVerified(ctx);
 
         if (username === null) {
           const [user, ssoIdentities] = await Promise.all([
@@ -149,7 +167,7 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
         userId,
         ctx.accountCenter.gravatarEnabled
       );
-      ctx.body = getAccountCenterFilteredProfile(profile, ctx.accountCenter, updatedUser);
+      ctx.body = getAccountCenterFilteredProfile(profile, ctx.accountCenter, scopes, updatedUser);
 
       return next();
     }
@@ -160,10 +178,10 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
     koaGuard({
       body: userProfileGuard,
       response: userProfileGuard,
-      status: [200, 400],
+      status: [200, 400, 403],
     }),
     async (ctx, next) => {
-      const { id: userId, scopes } = ctx.auth;
+      const { id: userId, scopes, clientId } = ctx.auth;
       const { body } = ctx.guard;
       const { fields } = ctx.accountCenter;
 
@@ -176,6 +194,8 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
       if (body.address !== undefined) {
         assertThat(scopes.has(UserScope.Address), 'auth.unauthorized');
       }
+
+      await assertFirstPartyClient(queries, clientId);
 
       const updatedUser = await updateUserById(userId, {
         profile: body,
@@ -202,19 +222,16 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
     `${accountApiPrefix}/password`,
     koaGuard({
       body: z.object({ password: z.string().min(1) }),
-      status: [204, 400, 401, 422],
+      status: [204, 400, 401, 403, 422],
     }),
     async (ctx, next) => {
-      const { id: userId, identityVerified } = ctx.auth;
+      const { id: userId, clientId } = ctx.auth;
       const { password } = ctx.guard.body;
 
+      await assertFirstPartyClient(queries, clientId);
+
       const user = await findUserById(userId);
-      if (hasSecurityVerificationMethod(user)) {
-        assertThat(
-          identityVerified,
-          new RequestError({ code: 'verification_record.permission_denied', status: 401 })
-        );
-      }
+      assertIdentityVerifiedIfRequired(ctx, user);
 
       const { fields } = ctx.accountCenter;
       assertThat(
@@ -264,8 +281,9 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
       const user = await findUserById(userId);
       const mfaData = userMfaDataGuard.safeParse(user.logtoConfig[userMfaDataKey]);
       const skipMfaOnSignIn = mfaData.success ? (mfaData.data.skipMfaOnSignIn ?? false) : false;
+      const enabled = mfaData.success ? mfaData.data.enabled : undefined;
 
-      ctx.body = { skipMfaOnSignIn };
+      ctx.body = { skipMfaOnSignIn, enabled, required: await isMfaRequiredOnSignIn(user) };
 
       return next();
     }
@@ -276,22 +294,22 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
     koaGuard({
       body: z.object({
         skipMfaOnSignIn: z.boolean(),
+        enabled: z.boolean().optional(),
       }),
       response: userMfaSettingsResponseGuard,
-      status: [200, 400, 401],
+      status: [200, 400, 401, 403],
     }),
     async (ctx, next) => {
-      const { id: userId, identityVerified, scopes } = ctx.auth;
+      const { id: userId, scopes, clientId } = ctx.auth;
 
-      assertThat(
-        identityVerified,
-        new RequestError({ code: 'verification_record.permission_denied', status: 401 })
-      );
+      assertIdentityVerified(ctx);
       assertThat(
         scopes.has(UserScope.Identities),
         new RequestError({ code: 'auth.unauthorized', status: 401 })
       );
-      const { skipMfaOnSignIn } = ctx.guard.body;
+      await assertFirstPartyClient(queries, clientId);
+
+      const { skipMfaOnSignIn, enabled } = ctx.guard.body;
       const { fields } = ctx.accountCenter;
       assertThat(
         fields.mfa === AccountCenterControlValue.Edit,
@@ -307,13 +325,20 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
           [userMfaDataKey]: {
             ...(existingMfaData.success ? existingMfaData.data : {}),
             skipMfaOnSignIn,
+            ...(enabled === undefined ? {} : { enabled }),
           },
         },
       });
 
       ctx.appendDataHookContext('User.Data.Updated', { user: updatedUser });
 
-      ctx.body = { skipMfaOnSignIn };
+      const updatedMfaData = userMfaDataGuard.safeParse(updatedUser.logtoConfig[userMfaDataKey]);
+
+      ctx.body = {
+        skipMfaOnSignIn,
+        enabled: updatedMfaData.success ? updatedMfaData.data.enabled : undefined,
+        required: await isMfaRequiredOnSignIn(updatedUser),
+      };
 
       return next();
     }
@@ -326,6 +351,8 @@ export default function accountRoutes<T extends UserRouter>(...args: RouterInitA
   identitiesRoutes(...args);
   mfaVerificationsRoutes(...args);
   accountSessionRoutes(...args);
+  accountTrustedDeviceRoutes(...args);
+  accountPersonalAccessTokenRoutes(...args);
   accountGrantRoutes(...args);
   accountUserAssetsRoutes(...args);
 }

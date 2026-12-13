@@ -1,5 +1,972 @@
 # Change Log
 
+## 1.47.0
+
+### Minor Changes
+
+- 19e6c8f: add durable webhook delivery with up to 24 hours of retries and manual redelivery
+
+  Once queued, deliveries survive Logto restarts. The Console shows the last 48 hours of delivery history, and you can redeliver permanently failed deliveries from the Console or the Management API. Retries and redeliveries keep the same delivery ID for deduplication.
+
+- 0f1a97a: add cursor-based reading to the logs API
+
+  `GET /api/logs` now supports `pagination=cursor` for audit logs, returning the next cursor in the `Next-Cursor` header. Cursor mode requires a non-future `end_time`, uses a `limit` of 500 by default with a maximum of 1000. Existing page-based requests remain compatible; parameters from the other pagination mode are rejected with `400`.
+
+- f2caf27: support per-organization role assignments in one-time token context
+- 32abb20: let users choose email and SMS 2-step verification instead of enrolling everyone with an email or phone
+
+  A new sign-in experience setting, `mfa.verificationCodeEnrollment`, decides who counts as enrolled in the email and SMS verification code MFA factors. `Implicit` keeps the current behavior: every user with a primary email or phone is enrolled. In `Explicit` mode, email or phone counts only for users who enrolled it, so enabling these factors no longer turns on MFA for every user, and new users see the full factor list when they set up 2-step verification. Existing tenants stay in `Implicit` mode until they switch in Console > Multi-factor auth; new tenants start in `Explicit` mode.
+
+  - Binding an email or phone as an MFA factor now stores an `EmailVerificationCode` or `PhoneVerificationCode` record in both modes. During sign-in onboarding, users can enroll the email or phone already on their account by verifying a code sent to it.
+  - Users can add and remove email and SMS MFA in Account Center through the Account API. Admins can add and remove these factors through the Management API, and view and remove them in the Console.
+  - The Account and Management API MFA verification lists and the custom JWT `user.mfaVerificationFactors` include the new types for users who have a record.
+
+- 3d45eba: filter organization members by tenant-level user role
+
+  Pass `roleId` to `GET /api/organizations/{id}/users` to list only members assigned that tenant-level user role. The filter applies before pagination and can be combined with `organizationRoleId` and `q`.
+
+- 108dc00: support Friendly Captcha as a CAPTCHA provider
+
+  [Friendly Captcha](https://friendlycaptcha.com) v2 is a privacy-first, GDPR-compliant CAPTCHA service based on proof-of-work without visual puzzles.
+
+  To use it, create a v2 application and API key in the Friendly Captcha dashboard, then go to Console > Security > CAPTCHA and add Friendly Captcha with its site key and API key. The same configuration is available through the `PUT /api/captcha-provider` Management API with `type: "FriendlyCaptcha"`.
+
+  Customers on Friendly Captcha's Advanced or Enterprise plan can set the API endpoint to EU (`apiEndpoint: "eu"`) so that both the sign-in widget and token verification use Friendly Captcha's dedicated EU endpoint.
+
+- 70a58d3: show a friendly error page when an OIDC error can't be sent back to the app
+
+  When a browser hits an OIDC error that can't safely be redirected back to the app, such as a `redirect_uri` that isn't registered or an unknown `client_id`, it now sees a localized page in the style of the sign-in experience instead of raw JSON. Developers can expand "Error details" to see the error response. API clients keep receiving the same JSON.
+
+- 0567ce3: support migrating MFA factors in the post first-factor verification action
+
+  The action result now accepts an optional `mfaVerifications` field to carry over TOTP, backup codes, and WebAuthn factors when a user is migrated just in time. Migrated factors are challenged in the same sign-in when MFA is required. A factor identical to an existing one is skipped, and a conflicting factor fails the sign-in instead of being replaced.
+
+- 1838646: use dedicated i18n error codes for organization invitation validation errors
+
+  Organization invitation creation and status update errors now return specific, localized codes under the `organization` namespace instead of the generic `request.invalid_input`, so clients can reliably distinguish each failure case and messages render in the user's language. HTTP status codes are unchanged.
+
+  If your integration matches `request.invalid_input` for these responses, update it to match the new codes:
+
+  - `POST /api/organization-invitations`
+    - `organization.expires_at_in_future` (400): the value of `expiresAt` is not in the future.
+    - `organization.invitee_already_member` (422): the invitee is already a member of the organization.
+  - `PUT /api/organization-invitations/{id}/status`
+    - `organization.invitation_status_not_changeable` (422): the invitation is no longer pending.
+    - `organization.accepted_user_id_required` (422): `acceptedUserId` is missing when accepting.
+    - `organization.accepted_user_email_mismatch` (422): the accepted user's primary email does not match the invitee.
+
+- 72cc06b: add the pre-register action to allow or deny a registration before the user is created
+
+  The new `action.preRegister` action runs a script right before Logto creates a user through the Experience API, covering verification code, username and password, first social or enterprise SSO sign-up, and one-time token registrations. The script receives the interaction's verification types, the final user profile, the application ID, and the request IP and user agent, but never the password. Returning `{ action: 'deny', message? }` stops the registration with `action.registration_denied` (422), and the Experience app shows the optional message to the end user. A script error or timeout fails the registration under the default `block` error policy and lets it continue under `allow`.
+
+  Configure it from the Actions page in Console or with the `/api/configs/actions/action.preRegister` Management API.
+
+- 450fa7d: add a refresh token lifetime setting for dynamic apps
+
+  Dynamic app (client ID metadata document) clients previously always used the default 14-day refresh token lifetime, so users had to sign in again every 14 days. Set "Refresh token time to live (TTL) in days" in the dynamic app settings, from 1 to 180 days, to apply one lifetime to all dynamic app clients. Changes apply to the next token issued.
+
+  The lifetime is now fixed from the first issuance for every dynamic app client: rotating a refresh token keeps its original expiration. Previously, dynamic app clients declaring `application_type: native` or a token endpoint authentication method other than `none` got a fresh lifetime on every refresh, up to 180 days; their users now sign in again once the configured lifetime ends.
+
+- dfbe3d0: delete log rows older than a given timestamp through the Management API
+
+  `DELETE /api/logs` takes an `end_time` boundary, an optional `start_time` boundary, and a `limit`. Both boundaries are unix timestamps in milliseconds with the same inclusive semantics as `GET /api/logs`; `limit` defaults to 1000 and is capped at 10000. Each call deletes at most `limit` log rows, webhook delivery logs included, and reports `hasMore`, so operators can loop it to purge a large backlog while keeping every request bounded.
+
+- f101e4b: add a tenant setting to turn off the "Add another 2-step verification" suggestion
+
+  When a user's only MFA factor is the email, phone number, or passkey they also sign in with, Logto suggests adding another factor during sign-up or sign-in. Turn off "Suggest adding another MFA factor" in Console > Multi-factor authentication > Policy, or set `mfa.skipAdditionalBindingSuggestion` to `true` in the sign-in experience, to never show this suggestion. Required MFA set-up, backup codes, and passkey prompts are not affected.
+
+- f765db8: support server-side search and scope filtering on `GET /api/resources`
+
+  `GET /api/resources` now supports standard search query parameters (`search`, `search.<field>`, `mode`, `joint`, `isCaseSensitive`) matching resource ID, name, indicator, and scope name, as well as `hasScopes` (to return only resources with at least one scope) and `excludeRoleId` (to exclude scopes already assigned to a role when filtering or attaching scopes).
+
+- 92d3176: add a switch to SAML enterprise SSO connectors that stops syncing the email from the SAML assertion
+
+  SAML assertions carry no email verification state, yet the email address the identity provider sent was always saved as a new user's primary email, and used to link a first-time sign-in to an existing account with that email on one of the connector's domains. Turn on "Disable email sync" in the connection settings of a SAML or Microsoft Entra ID (SAML) enterprise SSO connector, or set `disableEmailSync: true` in its `config` through the Management API, to stop both. A first-time sign-in is then never linked by email: it registers a new account without an email address, or is rejected when registration is disabled. The address is kept on the SSO identity `detail` as `unverifiedEmail`. Users already linked to the connector keep signing in to their own accounts, because they are matched by the identity provider's issuer and their NameID (or the attribute mapped to `id`), not by email. Make sure the identity provider sends a persistent NameID before turning the switch on: with a transient one, every sign-in counts as a first-time sign-in. The switch is off by default.
+
+- 93d3f39: report self-hosted license usage and warn in Console when usage exceeds plan limits
+
+  Self-hosted deployments with an active license evaluate usage locally, warn in Console when limits are exceeded without blocking features, and include aggregated usage counts in license refreshes unless `SELF_HOSTED_LICENSE_USAGE_REPORTING_DISABLED=1` is set on every Core instance.
+
+- 006a765: export WebAuthn credentials from the user MFA verifications Management API
+
+  `GET /api/users/{userId}/mfa-verifications` now accepts an `includeWebAuthnCredentials` query parameter. When it is provided with a truthy value (`true`, `1`, `yes`), each WebAuthn verification includes its stored credential: `credentialId`, `publicKey` (base64url COSE), `counter` (`signCount`), `transports`, and `rpId`. These fields are omitted by default, so existing callers get the same response. Tenants can use them to migrate passkeys on the same domain. The user binding is the path `userId`, whose UTF-8 bytes Logto registers as the WebAuthn `userHandle`. The parameter is also honored under read-only access, since a WebAuthn public key and credential ID cannot be used to sign in. The Account API response is unchanged.
+
+### Patch Changes
+
+- 59f7e27: record why Logto rejected an action result in the action audit log
+
+  When a post first-factor verification or post sign-in action returns a result that Logto does not accept, such as an invalid user patch, a malformed migrated MFA factor, a changed sign-in identifier, or an identity conflict, the action audit log entry is now marked as an error and carries a `validation` field with the rejection reason. It names the failing field paths, or the index, type, and reason of the rejected MFA factor, and never includes values from the result such as secrets or backup codes. Accepted results are recorded with `validation: { outcome: 'accepted' }`.
+
+- 815bba8: align per-organization consent scopes with organization roles for third-party and CIMD clients
+
+  When consenting third-party applications and CIMD clients to organizations, the per-organization permission list and saved grant now include only API scopes granted by that organization's roles rather than global user roles. Authorization-stage scope resolution also evaluates personal and organization permissions per context, preventing consent loops when a scope is held only via a global role and configured only as an organization resource scope.
+
+- 7b0d9e4: revoke built-in client grants when a session is revoked with the first-party target
+
+  Revoking a user session with `revokeGrantsTarget=firstParty`, through the Management API or the Account API, now also revokes the grants and tokens issued to Logto's built-in clients (Account Center, Live Preview and Device Flow Preview). Previously only applications registered in the tenant were treated as first-party, so refresh tokens issued to the built-in clients stayed valid after the session was revoked.
+
+- 06d68ff: reject nonexistent organizations when creating one-time tokens
+- 1dc8501: prevent overlapping sign-out requests from invalidating each other's confirmation forms
+- e553ce8: send `Cross-Origin-Opener-Policy: same-origin-allow-popups` for the Admin Console
+
+  The Admin Console and the welcome page no longer keep an opener relationship with cross-origin windows that open them. Links and popups the console opens itself keep working, and the sign-in experience keeps its current policy, so popup-based sign-in flows are unaffected.
+
+- e1f121e: fix S3 file uploads to buckets with ACLs disabled by supporting `isPublic: false` in storage provider configuration
+- 0049b89: issue access tokens with only the API resource permissions that still exist
+
+  When an app exchanged an authorization code or a device code for an access token for an API resource, the token could still include permissions (scopes) that had been removed from that API resource after the user granted them. Logto now issues these tokens, both opaque and JWT, with only the granted permissions that the API resource still has. If all of them have been removed, the token's `scope` is empty. The refresh token grant already behaved this way.
+
+- a585093: reject email addresses with more than one `@`, quoted, bracketed or list syntax, or an empty domain label
+
+  APIs that validate an email address now respond with a 400 error to values such as `a@b@c.com`, `a@b.com,c@d.com`, `"a"@b.com`, `a@[1.2.3.4]`, `a@b..com`, `a@b.com.` and addresses that contain a control character. The sign-in experience, Account Center and Console show them as invalid. A user who already has such a primary email keeps it, but it must be changed to an address Logto accepts, or removed, before the user can sign in with it on the sign-in page or before the user details can be saved in the Console.
+
+- 51ca514: accept empty display URLs in client ID metadata documents
+
+  Some MCP clients that use a client ID metadata document (CIMD) set the optional `client_uri`, `policy_uri`, `tos_uri`, or `logo_uri` properties to an empty string. Logto rejected these documents before the authorization flow started. Logto now treats these empty values as omitted. Non-empty invalid URLs are still rejected.
+
+- 4885ab7: handle social identity targets that contain special characters
+- 4a61174: isolate personal and organization API scopes on third-party and CIMD access tokens
+
+  When issuing access tokens for third-party applications and CIMD clients, Logto now strictly isolates personal and organization permission contexts based on `organization_id`. Personal API tokens (without `organization_id`) only include scopes from personal global roles and personal API resource configurations, organization API tokens (with `organization_id`) only include scopes from the target organization's roles and organization API resource configurations, and token requests targeting the virtual `urn:logto:resource:organizations` resource return an empty scope without an `organization_id` claim.
+
+  To migrate existing third-party applications or CIMD clients: pass `organization_id` to obtain organization API permissions; omit `organization_id` to obtain personal API permissions.
+
+- c69b87e: keep a user's linked social account when another account from the same provider matches their email or phone
+
+  Signing in with a different account from a social provider the user had already linked, matched by email or phone, used to replace the existing link and its stored provider tokens. The sign-in is now rejected with `user.social_provider_already_linked`, asking the user to sign in with the linked account or another method; for custom sign-in UIs, identification returns this 422 instead of 404 `user.identity_not_exist`. To switch to another account from the same provider, unlink the existing one first.
+
+- 37ccbfa: make audit log filtering by user or application, and webhook recent logs and execution stats, use indexes so they stay fast for tenants with many logs
+
+  Core queries each tenant's data as that tenant's database role under row-level security, where expressions such as `payload->>'userId'` can never be index conditions. These `logs` lookups now compare the trigger-kept `payload_user_id`, `payload_application_id` and `payload_hook_id` columns instead.
+
+  Upgrade note: the database alteration counts `logs` rows whose lookup columns are still empty, fills them in batches of 1,000, and fails if any fillable rows remain. It reads the whole `logs` table, so on large tables it can take a while and generates write-ahead log when rows need filling. It is safe to rerun if interrupted. Rows with a `userId` over 128 characters, a `hookId` over 21 characters or an `applicationId` over 2,600 bytes are skipped and counted in the output, and none of these lookups match them.
+
+- 46a105a: append `mfaVerificationReason` to sign-in audit logs
+
+  `Interaction.SignIn.Submit` audit logs now record `mfaVerificationReason` to indicate why MFA verification was or was not required during sign-in.
+
+- 9f57915: mask SAML callback assertions and submitted backup codes in audit logs
+- 36b5022: keep MFA backup codes out of audit logs
+
+  Audit log entries no longer contain MFA backup codes in plain text. New entries leave them out or mask them when written. The logs API (`GET /api/logs`, `GET /api/logs/{id}`, and `GET /api/hooks/{id}/recent-logs`) also masks them, along with other sensitive fields, in entries saved before this change.
+
+- 8640acb: migrate the deprecated `UserControlled` MFA policy to `PromptAtSignInAndSignUp`
+
+  Existing tenants stored with `mfa.policy: "UserControlled"` are migrated to `PromptAtSignInAndSignUp`, and new tenants are now seeded with `PromptAtSignInAndSignUp`. `PATCH /api/sign-in-exp` continues to accept `UserControlled` and normalizes it to `PromptAtSignInAndSignUp`, while `MfaPolicy.UserControlled` remains `@deprecated` in `@logto/schemas`.
+
+- bab5464: return 400 instead of 500 when a Management API request contains a NUL character
+
+  A NUL character (`\u0000` in a JSON body or `%00` in a query or path) in a text value, for example `GET /api/users?search=%00` or `POST /api/roles` with a `name` containing `\u0000`, made PostgreSQL reject the query with `invalid byte sequence for encoding "UTF8": 0x00` and the API responded with `500 Internal server error`. It now responds with `400 request.invalid_input`.
+
+- 4bf6f36: limit the cost parameters of Argon2, Bcrypt and PBKDF2 password digests
+
+  Argon2 digests must use the standard `$argon2<variant>$v=19$m=…,t=…,p=…$<salt>$<hash>` encoding, with `m` of at most 131,072 KiB, `m` times `t` of at most 1,048,576, and `p` of at most 255. Bcrypt digests must have a cost of at most 14. PBKDF2 `Legacy` expressions must have a key length of at most 64 bytes, and `iterations` times the number of digest-sized key blocks must be at most 2,000,000. `POST /api/users` rejects a digest that does not meet these requirements with a 400 error. A stored digest that does not meet them no longer verifies, so the user needs to reset the password.
+
+- 74373b5: limit the size of client JWKS and sector identifier responses fetched by the OIDC provider
+
+  A `jwks_uri` or `sector_identifier_uri` response larger than 64 KiB is now rejected.
+
+- c5399e3: sign in a SAML SSO user only through the connector that linked their identity
+
+  An enterprise SSO identity linked through a SAML connector no longer signs in through a different connector that reports the same IdP entity ID. That sign-in now fails with `user.enterprise_sso_identity_not_exists`. OIDC connectors are unchanged. If two SAML connectors in a tenant use the same IdP entity ID, each user keeps signing in through the connector they were first linked through.
+
+- 7ba0206: count email and phone MFA factors when issuing organization tokens for organizations that require MFA
+
+  Users whose only MFA factor is the email verification code or SMS verification code enabled in the sign-in experience were always denied organization tokens for organizations that require MFA, even after completing MFA at sign-in. Organization token issuance now uses the same MFA factors as sign-in, and the Console's tenant MFA status and list of members without MFA follow the same rule.
+
+  This also means MFA factors that are not enabled in the sign-in experience, and backup codes that have all been used, no longer count as configured MFA. Users in an organization that requires MFA whose only MFA is such a factor (for example, a TOTP added through the Management API while TOTP is not enabled, or a factor that was later disabled) are denied organization tokens until they set up an enabled MFA factor. With the organization MFA policy set to mandatory in the sign-in experience, they are asked to do so at their next sign-in.
+
+- 94fd102: speed up wildcard matching for redirect URIs and CORS origins
+
+  Matching a request against wildcard redirect URIs, and checking a CORS origin against them, now takes time proportional to the combined length of the pattern and the URL, however many wildcards a pattern has. Each pattern matches the same URLs as before.
+
+- 778f57b: keep reconnecting to Redis after an outage instead of running without the cache until restart
+
+  Logto stopped retrying after about 10 seconds without Redis, and a Redis Cluster connection never reconnected after a node connection dropped. Either way, Logto ran without the cache, and cache invalidations failed until the process restarted. Logto now retries with a delay capped at 5 seconds for as long as Redis is unavailable. Startup waits at most 5 seconds for Redis, then continues without the cache and connects once Redis is reachable.
+
+- 805da84: prevent users who are required to use MFA from turning off MFA verification on sign-in
+
+  Users who are required to use MFA by an admin or by an organization that requires MFA are now always asked for MFA verification on sign-in, even if they previously turned off 2-step verification. The Account Center hides the 2-step verification toggle for these users, and `GET /api/my-account/mfa-settings` returns a new `required` field that indicates whether MFA verification on sign-in is required for the user.
+
+- 268be66: reject API resource indicators that are not valid URIs in `POST /api/resources`
+
+  The Management API accepted any string as the indicator of a new API resource, for example `not a uri`, and saved it. The Console already requires a valid URI, and OIDC rejects authorization requests for a resource indicator that is not an absolute URI, so a resource created this way could never be requested. The API now responds with `400 guard.invalid_input` instead.
+
+- 34eb1cd: restrict the built-in device-demo-app client to non-admin tenants and basic OIDC scopes
+
+  The built-in `device-demo-app` client is no longer available on the admin tenant, and the OSS admin tenant no longer resolves the built-in `demo-app` client. On user tenants, `device-demo-app` is treated as a third-party client restricted to basic OIDC scopes (`openid`, `offline_access`, `profile`, `email`), cannot request API resources or inherit the tenant default resource, cannot invoke first-party Account or Verification APIs, and always prompts for explicit user consent instead of auto-consenting or reusing prior session grants.
+
+- 08b8a0e: emit one `AttributeValue` per item for multi-valued SAML attributes
+
+  A mapped claim that holds an array, such as `roles` or `organizations`, was written into the SAML assertion as one JSON-encoded string (`["Development","Employees"]`). Service providers expect one `saml:AttributeValue` element per value, as the SAML core specification describes, so role-based rules on the SP side could not match. Each item is now emitted as its own `AttributeValue`.
+
+  Object items, such as those of `organization_data` and `sso_identities`, stay JSON-encoded, one per `AttributeValue`.
+
+  This changes the assertion shape for existing integrations. A service provider that parses the JSON-encoded string of an array claim now receives one `AttributeValue` per item and should read them as a list, and an empty array yields the attribute without a value instead of `[]`.
+
+- 4b6b3c6: limit the size of SAML authentication requests sent to SAML applications
+
+  `GET` and `POST /api/saml/:id/authn` now reject a `SAMLRequest` whose decoded XML is larger than 16 KiB, has more than 128 elements or 256 attributes, or has an attribute without a value, with a 400 `application.saml.invalid_saml_request` error.
+
+- 2566695: make token revocation, session and grant listing, and the sign-in interaction and device code lookups use indexes so they stay fast for tenants with many tokens
+
+  Core queries each tenant's data as that tenant's database role under row-level security, where expressions such as `payload->>'accountId'` can never be index conditions. These `oidc_model_instances` lookups now compare the trigger-kept `payload_grant_id`, `payload_account_id`, `payload_uid` and `payload_user_code` columns instead.
+
+  Upgrade note: the database alteration counts unexpired `oidc_model_instances` rows whose lookup columns are still empty, fills them in batches of 1,000, and fails if any remain, so the new lookups never run against unfilled rows. It reads every unexpired row once, so on large tables it can take a while and generates write-ahead log when rows need filling. It is safe to rerun if interrupted. Rows with a key longer than 128 characters are skipped and listed in the output.
+
+- 880bf80: limit the length of passwords verified against `sha256-crypt` and `sha512-crypt` legacy password digests
+
+  A password longer than 1,024 bytes (UTF-8) never matches these digests, so verifying it fails as with a wrong password.
+
+- 1d64689: sign the user out again when lifting a suspension
+- d7dc627: let users sign in again when their browser session belongs to a deleted account
+
+  Users no longer need to clear their browser cookies to sign in again. Deleting an account also revokes its authorization grants alongside its sessions and tokens.
+
+- 426f4dc: count every attempt at a verification code toward its retry limit, and accept a correct code from at most one request
+
+  An attempt after the limit is reached gets `verification_code.exceed_max_try`, and any other request that presents a code already used gets `verification_code.not_found`.
+
+- 344eec2: enforce consented and enabled organization scopes on third-party organization tokens
+
+  When a registered third-party application exchanges a refresh token for an organization token, Logto now intersects the user's organization role scopes with both the application's currently enabled organization scopes and the organization scopes consented in the grant. Organization scopes that are not enabled on the application, removed after consent, or only present in the refresh token via a same-named API resource or OIDC scope are no longer issued in organization tokens.
+
+- 9b4106d: link enterprise SSO sign-ins to existing accounts by email only on the connector's email domains
+
+  Upgrade note: an enterprise SSO sign-in is linked automatically to an existing account with the same email only when the email's domain is listed in the connector's "Enterprise email domains", so list every email domain the connector serves.
+
+- 941e67c: make email and username sign-in lookups, uniqueness checks and the username case-conflict report use indexes so they stay fast for tenants with many users
+
+  Core queries each tenant's data as that tenant's database role under row-level security, where expressions such as `lower(primary_email)` can never be index conditions. These `users` lookups now compare the trigger-kept `primary_email_lower` and `username_lower` columns instead.
+
+  Upgrade note: the database alteration counts users whose lower-cased email or username column is missing or out of date, fills them in batches of 1,000, and fails if any remain, so no user is left unable to sign in by email or username. Filling a user also updates its `updated_at`. It reads the whole `users` table, so on large tables it can take a while. It is safe to rerun if interrupted. Users whose lower-cased email or username is longer than 384 characters are skipped and counted in the output.
+
+- Updated dependencies [59f7e27]
+- Updated dependencies [e1f121e]
+- Updated dependencies [faf9161]
+- Updated dependencies [02549b2]
+- Updated dependencies [f2caf27]
+- Updated dependencies [a585093]
+- Updated dependencies [94fd102]
+- Updated dependencies [32abb20]
+- Updated dependencies [088a3cd]
+- Updated dependencies [108dc00]
+- Updated dependencies [70a58d3]
+- Updated dependencies [e76847b]
+- Updated dependencies [c69b87e]
+- Updated dependencies [37ccbfa]
+- Updated dependencies [0567ce3]
+- Updated dependencies [8640acb]
+- Updated dependencies [1838646]
+- Updated dependencies [f29728e]
+- Updated dependencies [72cc06b]
+- Updated dependencies [716cf22]
+- Updated dependencies [450fa7d]
+- Updated dependencies [fba39b9]
+- Updated dependencies [dfbe3d0]
+- Updated dependencies [f101e4b]
+- Updated dependencies [7df1f0e]
+- Updated dependencies [0befe5e]
+- Updated dependencies [805da84]
+- Updated dependencies [92d3176]
+- Updated dependencies [93d3f39]
+- Updated dependencies [2566695]
+- Updated dependencies [716cf22]
+- Updated dependencies [9d694fd]
+- Updated dependencies [897bc2c]
+- Updated dependencies [941e67c]
+- Updated dependencies [34d5ffc]
+  - @logto/schemas@1.47.0
+  - @logto/experience@1.25.0
+  - @logto/console@1.44.0
+  - @logto/core-kit@2.15.0
+  - @logto/account@0.9.0
+  - @logto/phrases@1.34.0
+  - @logto/cli@1.47.0
+
+## 1.46.0
+
+### Minor Changes
+
+- 48b7f01: return an `access_denied` OAuth error when a user cancels consent or a direct sign-in fails
+
+  Cancelling the built-in consent page now finishes the interaction with `access_denied` and sends the user back to the client application with the original `state` and `iss`, instead of redirecting to the client without the OAuth context. A failed direct sign-in returns to the client the same way instead of falling back to the hosted sign-in page.
+
+  Custom experiences can finish the current interaction with the same error through the new `POST /api/experience/abort` endpoint, optionally with a `reason` that becomes `error_description`. `GET /api/experience/interaction/direct-sign-in` returns the `direct_sign_in` value of the current authorization request, so a custom experience can tell a direct sign-in apart from a hosted one before the interaction is initialized.
+
+- c738bda: add a Cross-Origin-Opener-Policy setting for Bring your UI sign-in pages
+
+  Tenants with Bring your UI can choose `same-origin-allow-popups` or `same-origin` under Sign-in experience > Branding > Bring your UI, or set `crossOriginOpenerPolicy` with the sign-in experience Management API. The header is sent on the hosted sign-in pages while custom UI assets are served. The default, `unsafe-none`, sends no header, so apps that open the sign-in page in a popup keep working.
+
+- e8c954a: create self-service personal access tokens in Account Center
+
+  Users can create, rename, and revoke personal access tokens on the Security page of Account Center when the tenant enables the personal access token field. Each token is shown only once at creation and expires within 365 days. The same operations are available through the Account API under `/api/my-account/personal-access-tokens`.
+
+- 22967f6: add the `confirm_redirect_policy` sign-in parameter to show a "Continue" page before returning to the app
+
+  On iOS, `ASWebAuthenticationSession` closes as soon as it sees the app callback URL, so the system "Save Password" prompt is dismissed right after the user signs in with a password. Pass `confirm_redirect_policy=password` in the authorization request to show a "Return to the app" page after the user entered a password in the sign-in experience (password sign-in, password registration, setting a password, or a step-up password verification). The page returns to the app only when the user selects "Continue".
+
+  Omit the parameter to keep redirecting back to the app right away. Third-party applications ignore it, because they usually show a consent page that already holds the session open.
+
+- 4c2822c: support GeeTest as a CAPTCHA provider
+
+  [GeeTest](https://www.geetest.com) CAPTCHA v4 adds an adaptive CAPTCHA service with localized challenges, which suits sign-in experiences targeting mainland China where Google reCAPTCHA is often unreachable.
+
+  To use it, create a CAPTCHA v4 event in the GeeTest dashboard, then go to Console > Security > CAPTCHA and add GeeTest with its CAPTCHA ID and CAPTCHA key. The same configuration is available through the `PUT /api/captcha-provider` Management API with `type: "Geetest"`.
+
+  While GeeTest is the CAPTCHA provider, the sign-in page's Content Security Policy allows GeeTest's SDK, API, and static hosts, which the widget loads the challenge from.
+
+- 7945f99: support search users by exact custom data in the Management API
+
+  `GET /api/users` now accepts a repeatable `customData` query parameter that matches users whose custom data contains the given JSON object, for example `customData={"customId":114514}`. Repeated values are combined with OR, and the condition is combined with other user filters using AND.
+
+- f8ea006: add `hasPassword` to the members of an organization (`GET /api/organizations/:id/users`)
+
+  Each organization member now includes whether they have a password set, matching the user list and user detail responses.
+
+- 9834fce: filter organizations by just-in-time provisioning email domain
+
+  `GET /api/organizations` accepts a new `jitEmailDomain` query parameter that returns, with pagination, the organizations that have this email domain for just-in-time provisioning, that is the organizations a user with this email domain would be provisioned into. It lets an integration find the organization of a domain, or check that a domain is not already used by another organization, without listing the email domains of every organization. It combines with `q` and the pagination like the other filters.
+
+- fa062b6: add static attributes to SAML application assertions
+
+  SAML applications can define fixed attribute name-value pairs with the `staticAttributes` field of the `POST /api/saml-applications` and `PATCH /api/saml-applications/{id}` Management APIs. They are added to every assertion alongside the mapped user attributes, for service providers that require constant values such as an account or site ID.
+
+  Attribute names may contain letters, digits, and `_.:/#@-`. They must not conflict with each other or with the user attribute names in the assertion, including names that differ only in case or separators, such as `site_id` and `siteId`.
+
+- d62fd36: add `sha256-crypt` and `sha512-crypt` legacy password hash support
+
+  Users can now be imported with SHA-crypt hashes (`$5$` and `$6$`, as used by Linux, passlib, PHP, and others) by setting the password algorithm to `Legacy` and passing the complete stored crypt string in the password digest.
+
+- c4af1c8: add a `deliveryId` to every webhook payload
+
+  Every webhook payload now carries a `deliveryId`: unique per hook and event, kept across the retries of the same request, so a receiver can process each delivery exactly once without hashing the body. The same value is the id of the audit log entry that records the delivery, so a `deliveryId` reported by a receiver can be opened from the webhook's recent requests in the Console or fetched with `GET /api/logs/:id`. The payload of the "test webhook" action carries one too.
+
+- d65a8dc: support OIDC step-up authentication for Account Center and developer applications
+
+  Clients can request `acr_values` and `max_age` and receive `acr`, `amr`, and `auth_time` in ID tokens, access tokens, and introspection responses. The built-in Account Center now authorizes sensitive Account API operations with a fresh first-party `urn:logto:acr:1fa` access token instead of a separate verification record, and the legacy permission-verification runtime is removed.
+
+- 2caaf0a: add an unlock action on the user details page to clear sign-in and security verification
+  lockouts
+
+  The action clears lockouts keyed on the user ID, primary email, primary phone, and username,
+  so an admin can unlock a user without knowing which identifier triggered the lockout.
+
+- 4dc1d1b: allow admins to require individual users to set up MFA, preventing those users from skipping the setup flow
+
+  Set `mfa.required` to `true` through the Management API, or turn on "Require MFA setup" on the user details page in Console. The user must bind MFA on their next sign-in and cannot skip it, regardless of the organization-level MFA policy.
+
+### Patch Changes
+
+- a7a0af9: respond 502 `connector.social_provider_unreachable` when the social provider cannot be reached
+
+  A social sign-in whose token exchange or user-info request failed at the transport level (timeout, connection reset, DNS failure) ended with a 500 "Internal server error.", indistinguishable from a bug in Logto. The social library now relays such a failure as a 502 that carries the network code and the connector id, whichever HTTP client the connector uses (`got` or `ky`), so a caller can tell a provider outage from a Logto error and the end user gets a translated message instead of a generic one. The request's method and URL are written to the server log.
+
+- ae8412d: warn once when a `/console` request reaches the default tenant because the request origin does not match any configured admin endpoint, asking operators to check the Console URL and `ADMIN_ENDPOINT`
+- f350b05: stop validating a social connector form post callback after 100 invalid fields
+
+  `POST /callback/:connectorId` and `POST /account/callback/social/:connectorId` now reject an invalid body after checking at most 100 invalid fields, instead of checking every field first. The error response is unchanged.
+
+- 5ca1ec8: fix users bypassing required MFA verification when tenant-wide MFA is optional
+
+  User-level and organization-level MFA requirements now take precedence over account settings that disable MFA or skip it at sign-in in optional mode. Previously, an existing email address could satisfy the MFA setup requirement when email MFA was enabled, while the account's settings allowed email-and-password sign-in without the required email verification step. Adaptive MFA continues to follow its risk-based verification decision.
+
+- 3df75b5: answer `connector.authorization_failed` when the user declines the social provider's authorization
+
+  A user who declines the consent screen or cancels at the social provider used to get a generic `connector.general` error whose message was the raw callback parameters, for most social connectors.
+
+  The callback is now checked before the connector runs, on every social sign-in, verification and account linking path: when it carries `error=access_denied` (OAuth 2.0 / OpenID Connect), `user_cancelled_authorize` (Sign in with Apple, LinkedIn) or `user_cancelled_login` (LinkedIn), the request is answered with a 401 `connector.authorization_failed` that carries the provider's `error` and `error_description`. Other provider error codes keep reaching the connector, which surfaces the provider's description as before.
+
+- c83aa00: require a first-party application for Account API third-party token retrieval
+
+  The three Account API endpoints that return or refresh a stored social / enterprise SSO provider token now require a first-party application, matching the first-party only policy the other account routes already enforce:
+
+  - `GET /my-account/identities/:target/access-token`
+  - `GET /my-account/sso-identities/:connectorId/access-token`
+  - `PUT /my-account/identities/:target/access-token`
+
+  These routes were missed when the policy was applied to account mutations, and again when it was extended to account reads that need recent authentication. A stored provider token is a bearer credential for the upstream provider rather than a profile attribute, so it belongs inside that boundary: the `identities` scope tells an application it may read the user's identity details, and the end user consents to "Your social identities" — neither grants custody of a live provider credential.
+
+  Third-party applications now receive `403 auth.third_party_application_forbidden` from these three endpoints. First-party applications are unaffected, including Account Center and Console. If an integration retrieves stored provider tokens today, use a first-party application to obtain the access token.
+
+- 71e8285: nest the social user info under `userInfo` in the `Interaction.SignIn.Identifier.Social.Submit` audit log of the deprecated interaction API
+
+  This only affects social sign-in through the deprecated `/api/interaction` endpoints; the current experience API (`/api/experience`) is unchanged. The change is precautionary: connector profile fields were spread at the top level of that log's payload, so a connector that returns its own `userId` (for example Feishu's employee user ID) could replace the Logto user ID on that entry. Queries that read this entry's profile fields need to read them from `payload.userInfo` instead.
+
+- d89e507: support Node.js 26
+
+  Logto and the published packages now declare support for Node.js 22, 24 and 26. The minimum supported versions are 22.23.4, 24.22.1 and 26.12.1, which include the October 2026 Node.js security fixes.
+
+- b96dca7: retry the database connection at startup when the host name cannot be resolved
+
+  Core now retries the database connection at startup when the host name cannot be resolved (`ENOTFOUND`, `EAI_AGAIN`), instead of exiting immediately. The CLI database commands (`db seed`, `db alteration deploy`…) now retry transient connection errors the same way core does, DNS failures included: they usually run right before `npm start` in the same container and used to exit on the first failed attempt.
+
+- 0fd85d0: list at most 100 issues in request validation errors
+
+  A `guard.invalid_input` error response now lists only the first 100 validation issues instead of every issue in an oversized invalid payload.
+
+- 0c6f91d: accept an authorization code, device code, pushed authorization request or one-time token from at most one request
+
+  Every other request that presents one gets the error a reused one returns: `invalid_grant` for a code, `invalid_request_uri` for a pushed authorization request, and `one_time_token.token_consumed` for a one-time token. Refresh tokens keep their reuse window.
+
+- 79a5aba: block MFA factor enrollment and related prompts on sign-ins that skipped MFA verification
+
+  A sign-in that skips MFA verification, for example when Adaptive MFA does not trigger or a trusted device satisfies the policy, no longer shows the additional MFA, passkey or backup-code prompts or allows enrolling a new factor. Registration, pure step-up, and accounts with no stored factor and no primary email or phone that the configured email or phone MFA could use keep their existing behavior. A passkey, social, or SSO verification is only accepted for the account it identified.
+
+- 187d20f: stop exposing the request of a failed outbound `got` request in error responses, audit logs, error logs and telemetry
+
+  `got` keeps the full request options on its `RequestError` as an enumerable property: the form body of a social connector's token exchange (`code=…&client_id=…&client_secret=…`), the `Authorization` header or basic-auth password of an email connector, the query string of the connectors that exchange their code through it. Several connectors wrap such an error as the `data` of a `ConnectorError`, so a single network timeout towards the provider used to put the connector's secret in the error logs, in Application Insights, in the audit log entry of the request, and — through the `connector.general` response the connector error handler builds from it — in the body returned to the end user's browser.
+
+  The error handlers now reduce such an error, and the `ConnectorError` / `RequestError` that wrap it, to its name, code and message (plus method and URL, origin and pathname only, in the server log) before logging, exporting or returning it.
+
+- c9d9099: fix SAML assertion attributes sent as unfilled placeholders for some mapped attribute names
+
+  SAML applications sent the literal `{attr…}` placeholder instead of the user's value for some mapped attribute names, such as `o365role` or `tenant1id`. These attributes now carry the mapped value.
+
+- cec1c1a: fix manual unlock not clearing active security verification lockouts
+
+  Sentinel activity deletion now also removes active blocked decisions older than one hour, so manually unlocking a user works when the lockout duration exceeds 60 minutes. The manual unlock dialog and API documentation now mention user IDs and security verification lockouts.
+
+- 786d5e1: add a sign-in experience setting to control whether sso connector branding is exposed before the email domain matches
+- 214a5b7: prevent sso connector configuration from being returned in sign-in error responses
+- 03df320: check the audience of SAML enterprise SSO assertions against the connector's SP entity ID
+
+  A SAML enterprise SSO connector now accepts an assertion only when one of the assertion's `Audience` values exactly matches the connector's Audience URI (SP Entity ID) on the domain that receives the response or on the tenant's default domain. If SAML sign-in fails with "SAML assertion audience does not match the SP entity ID" after upgrading, set the audience at your identity provider to the Audience URI (SP Entity ID) shown in the connector's settings.
+
+- 09d778a: reject unknown `customClientMetadata` keys on the application APIs
+
+  `POST /api/applications` and `PATCH /api/applications/:id` used to accept any key under `customClientMetadata` and silently drop the ones they did not know, so a typo such as `refreshTokenTtlInDay` was answered 200 while the setting was never applied. An unknown key is now rejected with a 400 `guard.invalid_input` error whose `data` lists the key. Existing applications are not affected.
+
+- 1b4aee2: reject account API reads that need recent authentication from third-party applications
+
+  Reading backup codes, sessions, grants, and trusted devices now requires a first-party application, matching the first-party only policy that the account mutations already enforce.
+
+- 792197d: keep repeated query parameters in pagination `Link` headers
+
+  Management API list endpoints, such as `GET /api/applications?types=SPA&types=Traditional&page=1`, now return `first`, `prev`, `next` and `last` links that keep every value of a repeated query parameter, instead of joining them into a single comma-separated value that changes the results of the linked page.
+
+- 3287cdd: reject SAML authentication requests whose XML is not well-formed
+
+  `GET` and `POST /api/saml/:id/authn` now reject a SAML request whose XML is not well-formed, such as one with an unescaped `&` or a mismatched end tag, with a 400 `application.saml.invalid_saml_request` error. The audit log entry of such a request records the format error under `samlRequestError` (`category: "xml_format"`, the error code, line, column and message). A request that cannot be decoded or parsed also gets this 400 error instead of a 500 when the application does not require signed authentication requests.
+
+- d11ebd8: accept `scope` values with extra spaces in OAuth requests
+
+  Some clients, such as OpenAI Codex, refresh tokens with a `scope` value that has a leading space (for example, `" offline_access"`). Logto rejected these requests with `invalid_scope`, so users had to sign in again each time the access token expired. Logto now ignores the empty scope values that leading, trailing, or repeated spaces produce. A `scope` made only of spaces counts as omitted, so a refresh token request keeps the refresh token's original scope.
+
+- 57d44a2: count only the matching one-time tokens when listing them with a filter
+
+  `GET /api/one-time-tokens` reported the tenant's full one-time token count in the `Total-Number` header even when the request filtered by `email` or `status`. A client paginating a filtered list saw a total that did not describe its results and worked through pages that were never there. The header now counts only the tokens that match the filter.
+
+- Updated dependencies [249bfda]
+- Updated dependencies [48b7f01]
+- Updated dependencies [a7a0af9]
+- Updated dependencies [aadf40c]
+- Updated dependencies [c738bda]
+- Updated dependencies [e8c954a]
+- Updated dependencies [22967f6]
+- Updated dependencies [800eb13]
+- Updated dependencies [4c2822c]
+- Updated dependencies [f8ea006]
+- Updated dependencies [d89e507]
+- Updated dependencies [f0217e4]
+- Updated dependencies [b96dca7]
+- Updated dependencies [713f77a]
+- Updated dependencies [9193c59]
+- Updated dependencies [bdd4d5a]
+- Updated dependencies [fa062b6]
+- Updated dependencies [cec1c1a]
+- Updated dependencies [9d7d323]
+- Updated dependencies [664e6ac]
+- Updated dependencies [c4af1c8]
+- Updated dependencies [09d778a]
+- Updated dependencies [d65a8dc]
+- Updated dependencies [ac32be2]
+- Updated dependencies [05678f9]
+- Updated dependencies [4dc1d1b]
+  - @logto/account@0.8.0
+  - @logto/phrases@1.33.0
+  - @logto/experience@1.24.0
+  - @logto/console@1.43.0
+  - @logto/schemas@1.46.0
+  - @logto/phrases-experience@1.16.0
+  - @logto/connector-kit@5.2.0
+  - @logto/cli@1.46.0
+  - @logto/core-kit@2.14.0
+
+## 1.45.0
+
+### Minor Changes
+
+- 861d5d7: support license-based entitlements for self-hosted deployments
+
+  Install and replace a license in Console under Tenant settings → License or through the Management API. View its plan, environment, expiration, and refresh status, with weekly refresh and a 30-day grace period before returning to OSS defaults.
+
+  View self-hosted licenses and retrieve production and non-production keys from your account in Logto Cloud Console, without creating a Cloud tenant.
+
+  Licensed deployments can hide Logto branding, upload a custom sign-in UI using their own storage, customize its CSP, increase the SAML application limit, require Console MFA, and invite Console members.
+
+### Patch Changes
+
+- a67d190: fix Console permission pickers timing out on tenants with many Management API resources
+
+  `GET /api/resources` now accepts an `excludeManagementApis` query parameter that filters out Logto Management API resources in the database. The Console permission pickers for third-party apps, dynamic apps, organization roles, and user roles use it instead of loading every resource and filtering in the browser.
+
+- b3ebc8d: speed up `GET /api/resources?includeScopes=true`
+
+  Matching scopes to their API resources no longer slows down quadratically with the number of resources, and the request no longer fails when a tenant has more than 65,535 API resources.
+
+- Updated dependencies [a67d190]
+- Updated dependencies [861d5d7]
+  - @logto/console@1.42.0
+  - @logto/cli@1.45.0
+  - @logto/schemas@1.45.0
+
+## 1.44.0
+
+### Minor Changes
+
+- 655317e: support Cap as a self-hosted CAPTCHA provider
+
+  [Cap](https://capjs.js.org) is an open-source, self-hosted proof-of-work CAPTCHA. It needs no third-party service, so bot protection keeps working in regions where Cloudflare Turnstile and Google reCAPTCHA are unreachable or unreliable.
+
+  To use it, deploy a publicly reachable [Cap Standalone](https://capjs.js.org/guide/standalone/) instance, create a site key, then go to Console > Security > CAPTCHA and add Cap with the instance endpoint, site key, and secret key. The same configuration is available through the `PUT /api/captcha-provider` Management API with `type: "Cap"`.
+
+  While Cap is the CAPTCHA provider, the sign-in page's Content Security Policy allows the Cap instance and dynamic JavaScript evaluation, which Cap's bot-detection (instrumentation) challenge requires.
+
+- 0f1af96: support custom user ID when creating a user via the Management API
+
+  This capability is available in Logto Open Source only and is not supported in Logto Cloud.
+
+  `POST /api/users` now accepts an optional `id` (up to 128 characters of letters, numbers, and `_ - . @ : + = |`). This lets you preserve existing user IDs, such as `auth0|abc123` or UUIDs, when migrating users from another identity provider. If the ID is already taken, the request fails with `user.id_already_in_use`.
+
+- 9af3b69: allow user IDs up to 128 characters
+
+  `users.id` and every column referencing it were limited to 12 or 21 characters. They now accept up to 128 characters, so users migrated from another identity provider can keep their original IDs.
+
+- c8d00ee: support looking up users by external identity in the Management API
+
+  `GET /api/users` now accepts `identityType`, `identityProvider`, and `identityId` query parameters for exact user lookup. Use `identityType=social` with a connector target (such as `dingtalk`), or `identityType=sso` with an enterprise SSO issuer, together with the user identifier issued by the external provider. The identity filter is combined with other search filters using AND logic
+
+- 022317f: add a client compatibility setting so dynamic app clients such as ChatGPT and Codex can receive refresh tokens
+
+  These clients request `offline_access` without `prompt=consent`, so they don't receive a refresh token and users have to sign in again whenever the access token expires. Turn on "Add consent prompt for offline access" under Client compatibility in the dynamic app settings, and Logto adds the consent prompt to these requests. The setting is experimental and off by default, and audit logs show the added `consent` in `prompt`.
+
+- 5bd627f: add a configurable score threshold for reCAPTCHA Enterprise so admins can control how strict CAPTCHA verification is
+- 3f9fd15: add authentication policies for SAML applications
+
+  SAML applications force fresh authentication by default, as before. To let a SAML application reuse an existing Logto session, turn off "Always force authentication" in the application settings, or set `authnRequestConfig.forceAuthn` to `false` using the SAML application Management API. The service provider can still require fresh authentication for a single sign-in with `ForceAuthn="true"` (SAML 2.0 core, section 3.4.1).
+
+  SAML assertions report the actual authentication time.
+
+  To require signed authentication requests, set `authnRequestConfig.requireSignedAuthnRequests` to `true` and provide the service provider’s PEM-encoded RSA X.509 certificate in `authnRequestConfig.signingCertificate`. Both HTTP-POST and HTTP-Redirect signatures are verified. Unsigned requests remain accepted by default.
+
+- c5bd438: add MFA trusted devices with configurable policies and device management
+
+  Configure tenant-wide trusted-device policies and organization-level restrictions. After completing MFA, users can choose whether to trust their device on a dedicated page at the end of sign-in or sign-up, then skip repeated MFA on that browser. Manage trusted devices through Console, Account Center, the Management API, and the Account API, and subscribe to device lifecycle webhooks.
+
+- 0429b3a: support the `theme` authentication parameter to control the sign-in experience theme
+
+  Pass `theme=light` or `theme=dark` as an extra authentication parameter to render the sign-in experience in that theme instead of following the end-user's OS setting, so applications with their own light / dark toggle can keep Logto in sync. The override lasts for the whole authentication flow, including page reloads, social / SSO callbacks, and the consent page. It is ignored when dark mode is disabled in the sign-in experience settings, and unsupported values are ignored.
+
+### Patch Changes
+
+- 7d54310: use a supported base language for API error messages when the requested regional language is unavailable
+- 3da75ce: support a trailing slash in the issuer of OIDC enterprise SSO connectors
+
+  The discovery path is now joined onto the connector's `Issuer`, so `https://idp.example.com/` and `https://idp.example.com` both resolve to `https://idp.example.com/.well-known/openid-configuration`. The stored issuer value stays exactly as configured, so existing SSO identities keep resolving.
+
+  Failed outbound requests made by an OIDC SSO connector now report a concise reason: the error message, or the status code alongside the response body for an HTTP failure.
+
+- Updated dependencies [655317e]
+- Updated dependencies [0f1af96]
+- Updated dependencies [9af3b69]
+- Updated dependencies [e11805c]
+- Updated dependencies [022317f]
+- Updated dependencies [5bd627f]
+- Updated dependencies [979e37c]
+- Updated dependencies [3f9fd15]
+- Updated dependencies [8ee61e3]
+- Updated dependencies [a2d6e83]
+- Updated dependencies [c5bd438]
+- Updated dependencies [0429b3a]
+  - @logto/schemas@1.44.0
+  - @logto/console@1.41.0
+  - @logto/experience@1.23.0
+  - @logto/phrases@1.32.0
+  - @logto/cli@1.44.0
+  - @logto/account@0.7.0
+
+## 1.43.0
+
+### Minor Changes
+
+- b64d46d495: unify social callback URI between Sign-in Experience and Account Center
+- 8b2aaab9b0: add dynamic app support (OAuth Client ID Metadata Documents)
+
+  The dynamic app lets compatible public clients, such as MCP clients, connect to your tenant without registering an application. Following the OAuth Client ID Metadata Documents (CIMD) draft, such a client presents a public HTTPS URL as its `client_id`, and Logto fetches the client metadata from that URL.
+
+  Enable it from the dynamic app card in the third-party app section on the create application page in Console. The switch is tenant-level and off by default, and requires the OIDC provider SSRF protection to be active. Control what dynamic app clients can request with the permission settings on the dynamic app page.
+
+- 28885b42d5: add optional signed SAML authentication requests for enterprise SSO connectors
+
+  Enterprise SSO SAML connectors can now sign the SAML authentication request (AuthnRequest) sent to the identity provider. Generate a service-provider signing key on the connector, download its certificate and register it at the identity provider, then enable "Sign authentication request". RSA-SHA256 (default) and RSA-SHA512 are supported, and staged keys allow graceful, zero-downtime certificate rotation. Identity-provider metadata advertising `WantAuthnRequestsSigned` no longer breaks SAML sign-in when signing is disabled.
+
+- 860188898f: run Custom JWT and Actions scripts on the consolidated script runtime
+
+  Self-hosted deployments execute Custom JWT and Actions scripts on a pooled worker-thread runner with a 5-second wall-clock deadline and a 128 MB memory budget, so a runaway or never-settling async script fails instead of hanging token issuance. Script return values must be JSON-serializable.
+
+- e516f6eaba: block third-party applications from mutating account data through the Account API and Verification API
+
+  The Account API is the user managing their own account at the identity provider, and was built for the first-party Account Center.
+
+  Third-party applications now receive `403 auth.third_party_application_forbidden` when they try to change account data. First-party applications are unaffected, including Account Center and Console.
+
+  The check fails closed: a client identifier that no longer resolves to an application is treated as third-party. Two cases follow from that. A client identifier document (CIMD) client identifier is a URL and never names a registered application, so CIMD clients are blocked from these routes. An application that has been deleted while its access tokens are still live is blocked as well, because the token keeps authenticating after the application row is gone.
+
+  No read route gained a guard. Three reads do become unreachable for third-party applications as a side effect, because they require a verified user-permission verification record and the routes that mint one are now guarded:
+
+  - `GET /api/my-account/grants`
+  - `GET /api/my-account/sessions`
+  - `GET /api/my-account/mfa-verifications/backup-codes`
+
+  For a third-party application these now return `401 verification_record.permission_denied` whenever Account Center is enabled, and the existing `400 account_center.not_enabled` when it is not. Every other read is unchanged.
+
+### Patch Changes
+
+- 43999c7189: fix consent submission granting user scopes that were removed while the consent screen was open
+- f0d369f377: drop deleted profile fields from account center and sign-up configs on save
+
+  When a custom profile field is removed from Collect user profile, saving Account Center (or sign-up) settings no longer fails with `custom_profile_fields.entity_not_exists_with_names`. Stale field references are ignored on save, and deleted fields remain removable in the Console editor even when their permission control is Off.
+
+- 7bf7131d7b: key identifier lockout on the normalized identifier
+
+  The identifier lockout counter is now keyed on the same form of the identifier that the user lookup matches on, so a single account maps to a single lockout bucket however the identifier was spelled in the request. Previously the counter keyed on the value exactly as submitted while the lookup normalized before matching, which let the two disagree and weakened the configured `maxAttempts` policy.
+
+  Emails are lower-cased and phone numbers canonicalized, matching their lookups. Usernames fold case only when the tenant's username policy is case-insensitive: under the default case-sensitive policy `Alice` and `alice` are different accounts and keep separate buckets, so attempts against one cannot lock out the other.
+
+  Manual unlock (`POST /sentinel-activities/delete`) also clears the other spellings of the submitted identifier, so unblocking works when an admin types an address in a different case. Case is only folded where both spellings must be the same account — always for an email address, and otherwise only when the tenant's username policy is case-insensitive — so an unlock can never reach a different account. Identifiers that are keyed verbatim still have to be submitted as they were typed.
+
+  Note for operators upgrading: lockouts are re-keyed by this change, so an active lockout recorded under a non-canonical spelling stops applying once deployed. Affected users are unblocked early, at most one `lockoutDuration` ahead of schedule; no user becomes more locked out than before, and failure counters older than an hour are already outside the counting window.
+
+- 3e609e9a71: fix revoking a user's third-party app authorization also signing the user out of that browser session
+
+  Revoking now only invalidates the revoked app's tokens and requires it to go through consent again on the next sign-in. The browser's single sign-on session stays intact.
+
+- 42222f07a4: honor Accept-Language quality values written with whitespace before `q=`
+
+  RFC 7231 allows optional whitespace around the quality parameter, so `Accept-Language: en; q=0.7, pl; q=0.9` is a valid way to ask for Polish ahead of English. Logto discarded the weight whenever that whitespace was present and fell back to header order, serving the sign-in experience and the emails it sends in the wrong language. A non-numeric quality value such as `q=high` now falls back to the default weight instead of producing `NaN`.
+
+- 28c3c9283e: treat Gmail address aliases as the same address in custom email allowlist and blocklist rules
+
+  The matcher treats gmail.com and googlemail.com as equivalent and ignores local-part dots. The Console now shows custom email rule examples and Gmail matching behavior in the field descriptions, with shorter input placeholders.
+
+- 6dd496bd2e: fix OIDC scope error messages showing a raw placeholder instead of the rejected scope
+
+  The `invalid_scope` and `insufficient_scope` messages rendered the literal `{{error_description}}` and `{{scope}}` text because the error handler never passed the values in. They now name the scope that was rejected, so an end user who hits a stale scope on the consent page no longer sees a placeholder in the error toast.
+
+- f5289eb78b: fix a 500 error when assigning an empty list of scopes or roles
+
+  Management API endpoints that assign relations, such as `POST /applications/:applicationId/user-consent-scopes` and `POST /organizations/:id/users/:userId/roles`, now accept an empty array and make no changes, instead of responding with a 500 error.
+
+- 7692f43b07: require token exchange subject tokens to come from a first-party application
+
+  Token exchange does not inherit the subject token's audience or scopes — the issued token carries the receiver's authorization for the user, which for a first-party receiver means every scope the user's roles grant. The subject token's issuing client was previously discarded, so an access token held by a third-party application could be presented to any token-exchange-enabled client and converted into the user's full first-party authorization, turning a narrowly consented credential into a much broader one.
+
+  The subject token must now have been issued to a first-party application, on both the opaque and the JWT path. Third-party applications are already barred from enabling token exchange as the receiver; this closes the same boundary on the subject side. A subject token whose issuing client no longer exists is rejected as well.
+
+  **Breaking**: if you deliberately exchange access tokens issued to third-party applications, those requests now fail with `invalid_grant`. Use a first-party application to obtain the subject token instead.
+
+- 6f43932ae9: declare the token signing algorithm that matches the signing key's curve
+
+  Previously, every Elliptic Curve signing key was declared as `ES384` regardless of its curve, so tenants seeded with a custom P-256 or P-521 private key advertised an algorithm their key cannot sign and clients failed validation at the authorization endpoint. The declared algorithm now follows the key's actual curve: P-256 declares `ES256`, P-384 declares `ES384`, and P-521 declares `ES512`. RSA keys keep the `RS256` default.
+
+- 508de60b9f: validate the subject token class in token exchange
+
+  The `access_token` subject path of the token exchange grant falls back to JWT verification when the token is not a known opaque token. That fallback checked only the signature and the issuer, so any JWT signed by the tenant's keys was accepted as an access token — including an OIDC ID token, which is an authentication assertion and carries no API authorization. A client with token exchange enabled could therefore submit an ID token as `subject_token` and receive an API access token for that user.
+
+  The JWT subject token is now required to carry the RFC 9068 `at+jwt` type header and a `client_id` claim before the account is resolved. Both are set unconditionally on every JWT access token Logto issues, so legitimate subject tokens are unaffected; ID tokens are rejected with `invalid_grant`.
+
+- fafc8cd9f3: reject token issuance for suspended users
+
+  Suspending a user revokes their sessions and tokens, but token issuance itself never checked the suspension flag — if revocation partially failed, a surviving refresh token kept working indefinitely. The OIDC `findAccount` hook now rejects suspended users with `invalid_grant`, mirroring how deleted users are handled, so all user token grants (refresh token, authorization code, device code, token exchange) and userinfo reject suspended users regardless of revocation state.
+
+- 16f4b2e732: extend SSRF protection to webhook delivery and enterprise SSO connector requests
+
+  Outbound requests to URLs supplied through the Management API are now blocked when they resolve to a special-use address such as loopback, a private range, or the cloud metadata endpoint (`169.254.169.254`). Previously a tenant admin could point a webhook URL or an enterprise SSO connector at an internal address and read the response back from the API error, letting them reach services on the deployment's own network.
+
+  The check covers webhook delivery (including `POST /api/hooks/:id/test`), OIDC SSO connector discovery, token and userinfo requests, and SAML IdP metadata fetching. It runs when the connection is established, so a hostname that resolves to an internal address is rejected just like a literal IP, and every redirect hop is checked again.
+
+  ## Action required
+
+  Protection is enabled by default. If your deployment intentionally delivers webhooks or reaches SSO endpoints on a private network, list those destinations in `SSRF_ALLOWED_ADDRESSES` before starting Logto, as a comma-separated set of IP addresses or CIDR ranges:
+
+  ```
+  SSRF_ALLOWED_ADDRESSES=10.0.0.0/8,127.0.0.1
+  ```
+
+  Allowlisting the destinations is preferable to turning the protection off: every other special-use address, including the cloud metadata endpoint, stays blocked. Since CIMD accepts target URLs from unauthenticated callers, configuring an allowlist disables CIMD to prevent those callers from reaching private destinations. `SSRF_PROTECTION_DISABLED=true` also disables CIMD by turning the protection off entirely.
+
+  Both variables are only honored in self-hosted deployments. `OIDC_PROVIDER_SSRF_PROTECTION_DISABLED`, which previously covered only the OIDC provider's own requests, keeps working as an alias for `SSRF_PROTECTION_DISABLED`.
+
+- a481ffaba7: stop issuing user scopes a third-party application is no longer configured for
+
+  Removing a user scope from a third-party application's consent settings used to affect only new authorization requests, and scopes already in a user's grant kept being issued. Now a refresh token exchange drops the removed scopes, an authorization resuming on an existing grant fails with `invalid_scope`, and an organization token request is rejected with `insufficient_scope` once the organizations scope is removed.
+
+- 6d9e42c069: retry webhook deliveries on HTTP 5xx responses
+
+  Webhook POST requests now retry up to 3 times when the endpoint returns any 5xx status, matching the documented delivery contract.
+
+  Since retries may deliver the same webhook more than once, webhook receivers should process events idempotently.
+
+- Updated dependencies [c377946617]
+- Updated dependencies [ebfefb513d]
+- Updated dependencies [317fa41400]
+- Updated dependencies [f0d369f377]
+- Updated dependencies [7978c638a9]
+- Updated dependencies [ab106cdb82]
+- Updated dependencies [b64d46d495]
+- Updated dependencies [7464c6a97a]
+- Updated dependencies [28c3c9283e]
+- Updated dependencies [e6ed7d8be9]
+- Updated dependencies [6dd496bd2e]
+- Updated dependencies [8b2aaab9b0]
+- Updated dependencies [28885b42d5]
+- Updated dependencies [860188898f]
+- Updated dependencies [16f4b2e732]
+- Updated dependencies [c62e043982]
+  - @logto/account@0.6.0
+  - @logto/phrases-experience@1.15.0
+  - @logto/core-kit@2.13.0
+  - @logto/experience@1.22.0
+  - @logto/console@1.40.0
+  - @logto/schemas@1.43.0
+  - @logto/language-kit@1.4.0
+  - @logto/phrases@1.31.0
+  - @logto/shared@3.4.3
+  - @logto/cli@1.43.0
+  - @logto/demo-app@1.5.0
+  - @logto/device-demo-app@0.1.0
+  - @logto/connector-kit@5.1.1
+
+## 1.42.0
+
+### Minor Changes
+
+- 292da8db9: support wildcard email address patterns in custom email blocklist rules
+- f21edfafdf: fire a `Grant.LimitExceeded` webhook event when OIDC grants are evicted due to exceeding the application's max allowed grants limit
+- 7b1ba44fd: upgrade the OIDC provider to node-oidc-provider v9
+
+  ## Security
+
+  - revoking an opaque access token now also revokes all tokens under the same grant, including the refresh token. In v8, the refresh token stayed usable after revocation and could keep requesting new access tokens.
+
+  ## Updates
+
+  - the revocation endpoint now rejects JWT access tokens with `unsupported_token_type`, instead of returning a success response without actually revoking anything in v8.
+  - add the RFC 8414 authorization server metadata endpoint (`/oidc/.well-known/oauth-authorization-server`).
+  - remove the redundant `at_hash` claim from ID tokens issued at the token endpoint.
+  - ID tokens no longer include the optional `typ: "JWT"` header. OpenID Connect defines ID tokens as JWTs and does not require clients to verify this header.
+
+  ## Action required for custom ID token verification
+
+  No action is required when using an official Logto SDK. If your integration performs custom ID token verification:
+
+  - if it requires the `at_hash` claim on ID tokens returned by the token endpoint, update it to allow the claim to be absent.
+  - if it requires the `typ: "JWT"` header, update it to allow the header to be absent.
+
+- 829646a4a: add custom domain verification file support
+
+  Admins can configure small text or JSON verification files for active custom domains. Files are limited to root-level filenames or paths under `/.well-known/`, with caps on count and content size. Exact GET and HEAD matches are served with safe content types while existing Logto routes take precedence.
+
+- 893860c636: add email allowlist support for email registration and account email updates
+
+### Patch Changes
+
+- b560d17a4: require the `identities` user scope to retrieve stored third-party provider access tokens through the Account API, matching the other social and enterprise SSO identity endpoints
+- fb9fcf36e8: atomic passwordless connector insert and old cleanup in a transaction
+
+  Previously, creating a new email or SMS connector ran the INSERT and the DELETE of old connectors as two separate statements. A crash between them left duplicate connectors. Now both operations are wrapped in a single database transaction, so either both succeed or neither does.
+
+- 8d2dade42: decode percent-encoded Redis cluster credentials so connections succeed when usernames or passwords include URL-reserved characters
+- 959b203d1: fix TLS not being enabled for Redis cluster connections using the rediss protocol
+- ea3ede350: remove email blocklist policy from public sign-in experience responses
+- c75b16ad8: upgrade the HTTP framework from Koa 2 to Koa 3
+
+  Logto now runs on Koa 3, the actively maintained release line that receives Koa's security fixes first. No behavior change is expected: all endpoints, OIDC flows, and API responses behave exactly as before.
+
+- a1e0f2b680: prevent internal application secrets from being exposed through Management APIs
+- 58cb52c705: strengthen OIDC provider outbound request security with SSRF protection enabled by default
+
+  ## Action required
+
+  Self-hosted deployments that need to reach trusted relying-party endpoints on private networks must set `OIDC_PROVIDER_SSRF_PROTECTION_DISABLED=true` before starting Logto; otherwise, leave the variable unset.
+
+- d91696c70: automatically enable MFA after users bind a factor via Account APIs
+- 2e1973d3a: prevent Account API verification codes from being sent to blocked email addresses
+- Updated dependencies [af678dd84]
+- Updated dependencies [292da8db9]
+- Updated dependencies [1650be05e]
+- Updated dependencies [ea3ede350]
+- Updated dependencies [a1e0f2b680]
+- Updated dependencies [829646a4a]
+- Updated dependencies [893860c636]
+- Updated dependencies [bfbe9c40b]
+- Updated dependencies [58cb52c705]
+- Updated dependencies [b4ef434b3b]
+  - @logto/core-kit@2.12.0
+  - @logto/console@1.39.0
+  - @logto/phrases@1.30.0
+  - @logto/schemas@1.42.0
+  - @logto/experience@1.21.0
+  - @logto/shared@3.4.2
+  - @logto/account@0.5.0
+  - @logto/cli@1.42.0
+  - @logto/demo-app@1.5.0
+  - @logto/device-demo-app@0.1.0
+  - @logto/phrases-experience@1.14.1
+
+## 1.41.0
+
+### Minor Changes
+
+- a923dcbdc: Make `POST /api/applications/:applicationId/roles` idempotent: role IDs already attached to the application are silently ignored instead of causing the request to fail with `422 application.role_exists`. The response is now `201` with body `{ roleIds, addedRoleIds }`, matching the response shape of `POST /api/users/:userId/roles`.
+
+  Closes #8900.
+
+- a305713bb2: expose the target organization to the access token JWT customizer for organization (API resource) tokens
+
+  When Logto issues an organization access token (a token requested with both `organization_id` and `resource`), the access token JWT customizer now receives a `context.organization` object with the target organization's `id`, `name`, `description` and `customData`. Previously the customizer was invoked with the same payload as a regular user access token and had no way to know which organization the token was being issued for — the `organization_id` claim is only injected after the customizer runs.
+
+  This lets scripts attach per-organization claims (for example mapping the Logto organization id to an internal id stored in `organization.customData`) without embedding a map of every organization the user belongs to into every token.
+
+- c7f17d6c5c: rate-limit outbound verification-code and message sends per recipient and suppress delivery to unknown recipients
+
+  Adds a mandatory, system-level per-recipient send rate limit across all email/SMS send paths (experience verification codes including MFA, the account and management verification-code APIs, `/me`, organization invitations, and the legacy interaction API), emits a `Message.RateLimited` webhook when a send is throttled, and suppresses verification-code delivery to unregistered recipients when registration is disabled to prevent account enumeration. The `Message.RateLimited` event is now selectable in the Console webhook settings.
+
+- d41082bd7d: add app-level access control for applications
+
+  Add a new application access control feature that allows administrators to restrict user access to applications. When enabled, users who do not have permission to access an application will see an access denied error message when they attempt to sign in or access the application. This feature can be configured in the Console Security settings.
+
+  Supported custom control rules include:
+
+  - User IDs
+  - User roles
+  - Organizations
+  - Organization roles
+
+  Refer to the documentation for more details: https://docs.logto.io/integrate-logto/app-level-access-control
+
+- c1ff0c114: release account center profile page, custom profile fields at sign-up, and experience/account avatar upload from dev feature gates
+
+  The collect-user-profile sign-up flow now respects the explicit `signUpProfileFields` list instead of always showing the full catalog. The account center profile page and avatar upload endpoints are no longer gated behind a dev feature flag.
+
+- bcd517bacf: add independent Account Center passkey controls for passkey sign-in
+
+  Admins can now configure passkey visibility separately from MFA in Account Center, and users can manage passkeys plus their passkey sign-in prompt preference when passkey sign-in is enabled.
+
+- c2016a044c: add a configurable per-tenant password expiration policy
+
+  Operators can enable password expiration from Console → Security → Password policy and set the number of days a password stays valid. When a password reaches the end of its valid period — or is manually expired for a specific user — the end user is forced through the forgot-password flow on their next password sign-in before they can continue. Users signing in via SSO or passkey are not affected.
+
+  - **Console**: a new "Password expiration" card with an enable toggle and a valid-period (days) input, an inline reminder when sign-up requires no contact identifier to guarantee password recovery, and a per-user "Expire password" action on the user details page.
+  - **Core / API**: the policy is stored on the sign-in experience (`passwordExpiration`) and enforced after password verification. `PATCH /api/users/:userId/password/expiration` lets admins manually expire a user's password, and deleting the last forgot-password connector is rejected while the policy is enabled.
+  - **Experience**: an expired password prompts the user to reset it via the configured recovery method before sign-in completes.
+
+  Legacy users without a recorded password-change date are anchored to the timestamp the policy was enabled, so they get a full valid period instead of being expired immediately.
+
+- 67b99bba85: add per-tenant username policy enforcement and mirror preferred_username from username by default
+
+  The sign-in experience now stores a per-tenant username policy (case sensitivity, length bounds, and allowed character types) that is enforced on end-user username writes: experience sign-up and profile fulfillment, the account API, and `/me`. Admin (Management API) writes keep the always-on baseline rules only.
+
+  Switching usernames to case-insensitive is guarded: `PATCH /api/sign-in-exp` is rejected with a 409 while usernames that differ only by case exist, and the new `GET /api/sign-in-exp/username-policy/case-sensitivity-conflicts` endpoint reports such conflicts.
+
+  For deployments using the legacy `CASE_SENSITIVE_USERNAME` environment variable: the effective case sensitivity is the per-tenant policy AND-combined with the env var, so usernames are treated case-insensitively if either is false. Existing `CASE_SENSITIVE_USERNAME=false` setups keep their behavior — the env var acts as a runtime override that forces case-insensitive handling for every tenant, and the per-tenant policy cannot re-enable case sensitivity while it is set. The env var is deprecated and slated for removal in the next major; migrate by unsetting it and configuring `usernamePolicy.caseSensitive` per tenant instead.
+
+  The OIDC `preferred_username` claim now falls back to the user's `username` when `profile.preferredUsername` is unset, so standards-compliant clients receive a usable value out of the box.
+
+- eb45edbe34: allow customizing verification code settings
+
+  Admins can configure the verification code expiration duration and maximum retry attempts in Console Security settings.
+
+### Patch Changes
+
+- 811740be44: make organization role creation transactional when assigning initial scopes
+
+  When creating an organization role with initial organization scopes or resource scopes, Logto now saves the role and its scope assignments in a single transaction. If any provided scope ID is invalid, the whole request fails without leaving a partially created role.
+
+- 413b7ec1a7: map custom UI asset Azure Blob transport failures to retryable storage download errors
+- 0213812375: avoid constructing a regular expression from user-controlled input in the email subaddressing blocklist check
+- 209fa0a5cb: escape HTML attribute values in the SAML IdP auto-submit form
+
+  When Logto acts as a SAML IdP, the auto-submit form posted to the SP's ACS interpolated `SAMLResponse`, `RelayState` and the action URL into HTML attributes without escaping. If a value contained a double quote, the browser truncated the attribute at that quote.
+
+  This broke SPs that send a JSON string as `RelayState`: the SP received only `{` instead of the full value, losing the post-login context. The values are now HTML-escaped, so quotes and other markup characters round-trip intact (this also closes a reflected-markup injection vector in the interstitial page).
+
+  In addition, the form action URL is now restricted to the `http`/`https` schemes before rendering. Escaping the attribute value alone does not neutralize a scriptable scheme such as `javascript:`, which the browser would execute on submission, so such URLs are now rejected.
+
+- 37999f7fce: fix a flash of built-in styles on the hosted sign-in experience when custom CSS is configured
+
+  Custom CSS was injected on the client via react-helmet, which mutates `<head>` asynchronously after the page had already painted with the built-in styles. The server-rendered experience HTML now inlines the configured custom CSS into `<head>`, so it is part of the cascade on the first paint. The `</style>` sequence in custom CSS is escaped so it cannot terminate the style element early, and the SSR data embedded in the inline `<script>` is now serialized with HTML-significant characters escaped to prevent script breakout.
+
+- 9de40208e2: fix identifier-lockout sentinel misfiring because `count(*)` was treated as a string
+
+  Postgres returns `count(*)` as a bigint that Slonik surfaces as a string. The sentinel added `1` to this value to decide whether to lock an identifier, so `'10' + 1` evaluated to `'101'` and the failed-attempt threshold (default 100) tripped far too early — roughly at 10 failed attempts. The count is now coerced to a number so the threshold is compared numerically.
+
+- 5b5005db0d: fix custom UI asset upload timeout caused by Azure blob existence checks
+- ba0e70c28b: support OIDC enterprise connector discovery endpoints that reject JSON-only response negotiation
+
+  OIDC enterprise connectors can now fetch discovery configuration from providers that reject JSON-only response negotiation with `406 Not Acceptable`.
+
+- 9847dfd13: fix one-time token consent handling for switch-account sign-in flows
+- f56255a7ed: restrict account center step-up verification to user permission verification records
+- 9118867f6c: prevent replaying an already accepted TOTP code during MFA verification
+
+  Existing TOTP verification now records the accepted TOTP time-step counter and rejects any later verification that matches the same or an older counter. This enforces one-time use for TOTP codes across the RFC 6238 acceptance window.
+
+- c98403862a: reject null bytes in OIDC request bodies and strip them from audit logs so malformed input returns a clean 400 instead of a 500
+
+  A null byte (`U+0000`) in an `application/x-www-form-urlencoded` body sent to `/oidc/token` previously surfaced as a `500 Internal Server Error`. The actual cause was the audit log insert: PostgreSQL rejects null bytes in `jsonb` (error `22P05`), and because the insert runs in a `finally` block, that failure masked the original clean error. The OIDC body parser now rejects null bytes with a `400 invalid_request`, and audit log payloads are sanitized of null bytes before insert as defense in depth.
+
+  Closes #8990.
+
+- 72820ac41e: prevent theme flash in sign-in experience and account center
+
+  Sign-in experience and account center now apply tenant theme, platform, and brand color before the app hydrates, reducing flashes of the wrong theme during initial page load.
+
+- 9097054860: upgrade `samlify` to `^2.13.0`, which consistently XML-escapes attribute values in generated SAML assertions, and adapt the SAML application and SSO connector call sites to its stricter return types (`getAssertionConsumerService`, `getX509Certificate`, and the `createLoginResponse` binding-context union)
+- 17c52384b: allow linking social identities in account center without password, email, or phone when the user has no legacy security verification methods
+- Updated dependencies [e7b6e9de1]
+- Updated dependencies [413b7ec1a7]
+- Updated dependencies [92560f6b2e]
+- Updated dependencies [a305713bb2]
+- Updated dependencies [c7f17d6c5c]
+- Updated dependencies [d41082bd7d]
+- Updated dependencies [3d38ae2074]
+- Updated dependencies [c1ff0c114]
+- Updated dependencies [bcd517bacf]
+- Updated dependencies [c2016a044c]
+- Updated dependencies [72820ac41e]
+- Updated dependencies [c73d32b5ee]
+- Updated dependencies [b7386a5113]
+- Updated dependencies [67b99bba85]
+- Updated dependencies [67b99bba85]
+- Updated dependencies [e1fadfb1a]
+- Updated dependencies [67b99bba85]
+- Updated dependencies [a88413689]
+- Updated dependencies [eb45edbe34]
+  - @logto/connector-kit@5.1.0
+  - @logto/phrases@1.29.0
+  - @logto/console@1.38.0
+  - @logto/schemas@1.41.0
+  - @logto/experience@1.20.0
+  - @logto/phrases-experience@1.14.0
+  - @logto/account@0.5.0
+  - @logto/core-kit@2.11.0
+  - @logto/shared@3.4.1
+  - @logto/cli@1.41.0
+  - @logto/demo-app@1.5.0
+  - @logto/device-demo-app@0.1.0
+
 ## 1.40.1
 
 ### Patch Changes
@@ -655,9 +1622,9 @@
 
   ```ts
   await logtoClient.signIn({
-    redirectUri: "https://your.app/callback",
+    redirectUri: 'https://your.app/callback',
     extraParams: {
-      ui_locales: "fr-CA fr en",
+      ui_locales: 'fr-CA fr en',
     },
   });
   ```
@@ -874,14 +1841,11 @@
   Developers can read the verification records from the interaction context. If an Enterprise SSO verification record is found, they can pass the user profile from the Enterprise SSO identities as additional token claims.
 
   ```ts
-  const ssoVerification = verifications.find(
-    (record) => record.type === "EnterpriseSso",
-  );
+  const ssoVerification = verifications.find((record) => record.type === 'EnterpriseSso');
 
   if (ssoVerification) {
     return {
-      enterpriseSsoIdentityId:
-        enterpriseSsoVerification?.enterpriseSsoUserInfo?.id,
+      enterpriseSsoIdentityId: enterpriseSsoVerification?.enterpriseSsoUserInfo?.id,
       familyName: enterpriseSsoVerification?.enterpriseSsoUserInfo?.familyName,
     };
   }
@@ -1265,11 +2229,7 @@
   For example, if you are using SHA256 with a salt, you can store the password in the following format:
 
   ```json
-  [
-    "sha256",
-    ["salt123", "@"],
-    "c465f66c6ac481a7a17e9ed5b4e2e7e7288d892f12bf1c95c140901e9a70436e"
-  ]
+  ["sha256", ["salt123", "@"], "c465f66c6ac481a7a17e9ed5b4e2e7e7288d892f12bf1c95c140901e9a70436e"]
   ```
 
   Then when the user uses the password (`password123`), the `legacyVerify` function will use the `sha256` algorithm with the `salt123` and the input password to verify the password.
@@ -1277,9 +2237,9 @@
   In this case, `salt123` is the first argument, `@` is the input password, then the following code will be executed:
 
   ```ts
-  const hash = crypto.createHash("sha256");
-  hash.update("salt123" + "password123");
-  const expectedHashedValue = hash.digest("hex");
+  const hash = crypto.createHash('sha256');
+  hash.update('salt123' + 'password123');
+  const expectedHashedValue = hash.digest('hex');
   ```
 
 - 03ea1f96c: feat: custom email templates in multiple languages via Management API
@@ -1669,13 +2629,13 @@
   // Example usage (React project using React SDK)
   void signIn({
     redirectUri,
-    firstScreen: "identifier:sign_in",
+    firstScreen: 'identifier:sign_in',
     /**
      * Optional. Specifies which sign-in methods to display on the identifier sign-in page.
      * If not specified, the default sign-in experience configuration will be used.
      * This option is effective when the `firstScreen` value is `identifier:sign_in`, `identifier:register`, or `reset_password`.
      */
-    identifiers: ["email", "phone"],
+    identifiers: ['email', 'phone'],
   });
   ```
 
@@ -1689,8 +2649,8 @@
   // Example usage (React project using React SDK)
   void signIn({
     redirectUri,
-    loginHint: "user@example.com",
-    firstScreen: "signIn", // or 'register'
+    loginHint: 'user@example.com',
+    firstScreen: 'signIn', // or 'register'
   });
   ```
 
@@ -1815,14 +2775,14 @@
   For example, in the JavaScript SDK:
 
   ```ts
-  import LogtoClient from "@logto/client";
+  import LogtoClient from '@logto/client';
 
   const logtoClient = new LogtoClient(/* your configuration */);
 
   logtoClient.signIn({
-    redirectUri: "https://your-app.com/callback",
+    redirectUri: 'https://your-app.com/callback',
     extraParams: {
-      organization_id: "<organization-id>",
+      organization_id: '<organization-id>',
     },
   });
   ```

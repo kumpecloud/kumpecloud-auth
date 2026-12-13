@@ -15,6 +15,9 @@ import { z } from 'zod';
 import type { WithLogContext } from '#src/middleware/koa-audit-log.js';
 import type TenantContext from '#src/tenants/TenantContext.js';
 import assertThat from '#src/utils/assert-that.js';
+import { safeCompare } from '#src/utils/safe-compare.js';
+
+import { assertTrustedSiweRedirectUri } from './siwe.js';
 
 type SocialAuthorizationUrlPayload = {
   connectorId: string;
@@ -25,7 +28,7 @@ type SocialAuthorizationUrlPayload = {
 
 export const createSocialAuthorizationUrl = async (
   ctx: WithLogContext,
-  { provider, connectors }: TenantContext,
+  { provider, connectors, envSet, queries }: TenantContext,
   payload: SocialAuthorizationUrlPayload
 ) => {
   const { getLogtoConnectorById } = connectors;
@@ -36,6 +39,8 @@ export const createSocialAuthorizationUrl = async (
   const connector = await getLogtoConnectorById(connectorId);
 
   assertThat(connector.type === ConnectorType.Social, 'connector.unexpected_type');
+
+  await assertTrustedSiweRedirectUri({ envSet, queries }, connector.metadata.target, redirectUri);
 
   const {
     headers: { 'user-agent': userAgent },
@@ -82,14 +87,16 @@ export const verifySocialIdentity = async (
   if (connector.metadata.id === GoogleConnector.factoryId && isGoogleOneTapChecker(connectorData)) {
     if (isExternalGoogleOneTap(connectorData)) {
       assertThat(
-        connectorData[GoogleConnector.oneTapParams.credential] ===
-          ctx.cookies.get(logtoGoogleOneTapCookieKey),
+        safeCompare(
+          connectorData[GoogleConnector.oneTapParams.credential],
+          ctx.cookies.get(logtoGoogleOneTapCookieKey)
+        ),
         'session.google_one_tap.cookie_mismatch'
       );
     } else {
       const csrfToken = connectorData[GoogleConnector.oneTapParams.csrfToken];
       const value = ctx.cookies.get(GoogleConnector.oneTapParams.csrfToken);
-      assertThat(value === csrfToken, 'session.csrf_token_mismatch');
+      assertThat(safeCompare(value, csrfToken), 'session.csrf_token_mismatch');
     }
   }
 
@@ -97,7 +104,8 @@ export const verifySocialIdentity = async (
     getConnectorSessionResult(ctx, provider)
   );
 
-  log.append(userInfo);
+  // Nested so a connector field such as Feishu's `userId` cannot replace the log's Logto `userId`.
+  log.append({ userInfo });
 
   return userInfo;
 };

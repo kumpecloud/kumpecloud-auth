@@ -1,4 +1,5 @@
 import {
+  ManagementApiScope,
   type OrganizationKeys,
   type CreateOrganization,
   type Organization,
@@ -8,11 +9,14 @@ import { z } from 'zod';
 
 import { buildManagementApiContext, truncateMembershipDelta } from '#src/libraries/hook/utils.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 import { applicationSearchKeys } from '#src/queries/application.js';
 import type OrganizationQueries from '#src/queries/organization/index.js';
 import type SchemaRouter from '#src/utils/SchemaRouter.js';
 import { parseSearchOptions } from '#src/utils/search.js';
+
+import { omitInternalApplicationSecret } from '../../applications/application-response.js';
 
 import applicationRoleRelationRoutes from './role-relations.js';
 
@@ -133,6 +137,7 @@ export default function applicationRoutes(
 ) {
   router.get(
     '/:id/applications',
+    koaManagementApiPermission(ManagementApiScope.ReadOrganizations),
     koaPagination(),
     koaGuard({
       query: z.object({ q: z.string().optional() }),
@@ -151,7 +156,9 @@ export default function applicationRoutes(
         );
 
       ctx.pagination.totalCount = totalCount;
-      ctx.body = entities;
+      ctx.body = entities.map((application) =>
+        omitInternalApplicationSecret(application, ctx.auth)
+      );
 
       return next();
     }

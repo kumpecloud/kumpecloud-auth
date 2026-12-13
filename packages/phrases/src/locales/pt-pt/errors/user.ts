@@ -1,4 +1,5 @@
 const user = {
+  id_already_in_use: 'Este ID de utilizador já está em uso.',
   username_already_in_use: 'Este nome de utilizador já está em uso.',
   username_starts_with_number: 'O nome de utilizador não pode começar com um número.',
   username_invalid_charset_hard:
@@ -19,6 +20,8 @@ const user = {
   sso_identity_not_exist: 'A conta empresarial SSO ainda não foi registada.',
   identity_already_in_use: 'A conta social foi registada.',
   social_account_exists_in_profile: 'A conta social já foi associada a este perfil.',
+  social_provider_already_linked:
+    'Outra conta deste fornecedor já está associada. Inicie sessão com essa conta ou utilize outro método.',
   cannot_delete_self: 'Não se pode remover a si mesmo.',
   sign_up_method_not_enabled: 'Este método de registo não está ativo.',
   sign_in_method_not_enabled: 'Este método de início de sessão não está ativo.',
@@ -44,9 +47,19 @@ const user = {
   missing_mfa: 'Precisas de vincular MFA adicional antes de iniciares sessão.',
   totp_already_in_use: 'TOTP já está em uso.',
   backup_code_already_in_use: 'Código de backup já está em uso.',
+  email_mfa_already_in_use: 'A MFA por código de verificação por email já está em uso.',
+  phone_mfa_already_in_use: 'A MFA por código de verificação por SMS já está em uso.',
+  email_mfa_requires_primary_email:
+    'O utilizador precisa de um email principal para usar a MFA por código de verificação por email.',
+  phone_mfa_requires_primary_phone:
+    'O utilizador precisa de um número de telefone principal para usar a MFA por código de verificação por SMS.',
   password_algorithm_required: 'É necessário um algoritmo de senha.',
   password_and_digest: 'Não podes definir tanto a senha em texto simples quanto o resumo da senha.',
   personal_access_token_name_exists: 'O nome do token pessoal de acesso já existe.',
+  personal_access_token_limit_exceeded:
+    'Pode ter no máximo {{limit}} tokens de acesso pessoal ativos.',
+  personal_access_token_invalid_expiration:
+    'A data de expiração deve estar no futuro e não pode ultrapassar {{maxDays}} dias a partir de agora.',
   totp_secret_invalid: 'Foi fornecido um segredo TOTP inválido.',
   wrong_backup_code_format: 'O formato do código de backup é inválido.',
   username_required:

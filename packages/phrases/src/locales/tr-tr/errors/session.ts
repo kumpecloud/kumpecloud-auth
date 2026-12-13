@@ -43,8 +43,25 @@ const session = {
     invalid_backup_code: 'Geçersiz yedek kod.',
     mfa_policy_not_user_controlled: 'MFA politikası kullanıcı tarafından kontrol edilmez.',
     mfa_factor_not_enabled: 'MFA faktörü etkin değil.',
+    mfa_factor_not_enrolled: 'Kullanıcı bu MFA faktörünü ayarlamamış.',
     suggest_additional_mfa:
       'Daha güçlü koruma için başka bir MFA yöntemi eklemeyi düşünün. Bu adımı atlayıp devam edebilirsiniz.',
+  },
+  trusted_device_suggest_opt_in: 'Bu cihaza güvenip güvenmeyeceğinizi seçin.',
+  step_up: {
+    invalid_interaction_event:
+      'Yükseltilmiş kimlik doğrulama yalnızca oturum açma etkileşimleri için kullanılabilir.',
+    subject_not_found:
+      'Yükseltilmiş kimlik doğrulama için kimliği doğrulanmış bir oturum bulunamadı. Lütfen tekrar oturum açın.',
+    subject_mismatch:
+      'Kullandığınız hesap, oturum açtığınız hesapla eşleşmiyor. Oturum açtığınız hesapla tekrar deneyin.',
+    forbidden_route: 'Bu yol, yükseltilmiş kimlik doğrulama sırasında izin verilmez.',
+    forbidden_identifier:
+      'Yükseltilmiş kimlik doğrulama sırasında tanımlayıcı kullanılamaz. Tanımlayıcı alanı olmadan tekrar deneyin.',
+    acr_not_satisfied:
+      'Tamamlanan doğrulama, istenen kimlik doğrulama bağlamını karşılamıyor. Lütfen başka bir yöntemi doğrulayın.',
+    require_verification:
+      'İstenen kimlik doğrulama bağlamına ulaşmak için mevcut yöntemlerinizden biriyle doğrulama yapmanız gerekir.',
   },
   passkey_sign_in: {
     pending_info_not_found:

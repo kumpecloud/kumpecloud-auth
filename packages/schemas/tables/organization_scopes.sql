@@ -2,7 +2,7 @@
 
 /** The scopes (permissions) defined by the organization template. */
 create table organization_scopes (
-  tenant_id varchar(21) not null
+  tenant_id varchar(64) not null
     references tenants (id) on update cascade on delete cascade,
   /** The globally unique identifier of the organization scope. */
   id varchar(21) not null,
@@ -16,4 +16,8 @@ create table organization_scopes (
 );
 
 create index organization_scopes__id
+  on organization_scopes (tenant_id, id);
+
+/** Supports tenant-aware foreign keys from tenant-owned organization scope relations. */
+create unique index organization_scopes__tenant_id_id
   on organization_scopes (tenant_id, id);

@@ -1,5 +1,82 @@
 # Change Log
 
+## 2.15.0
+
+### Minor Changes
+
+- 94fd102: add `matchesWildcardPattern` and use it to speed up wildcard matching for email blocklist and allowlist items
+
+  `matchesWildcardPattern` matches a pattern whose `*` wildcards stand for runs of characters other than line terminators, optionally requiring each run to be non-empty. It takes time proportional to the combined length of the pattern and the value, however many wildcards the pattern has. Each email blocklist and allowlist item matches the same email addresses as before.
+
+### Patch Changes
+
+- a585093: tighten `emailRegEx` to accept exactly one `@` and non-empty domain labels
+
+  The pattern no longer matches an address that has more than one `@`, contains a control character or any of `"`, `(`, `)`, `,`, `:`, `;`, `<`, `>`, `[`, `\` or `]`, or has an empty domain label or a trailing dot. For example, `a@b@c.com`, `a@b.com,c@d.com`, `"a"@b.com`, `a@[1.2.3.4]`, `a@b..com` and `a@b.com.` are now rejected.
+
+- 088a3cd: recognize bracketed IPv6 loopback URLs in `isLocalhost`
+- 716cf22: reject a password longer than the policy maximum without running the other password policy checks
+
+  A too-long password now gets only the length and character type issues, without the pwned, repetition, sequence, words and user information checks.
+
+- 0befe5e: raise the maximum custom tenant ID length from 19 to 36 characters
+
+  A canonical lowercase UUID now fits as a custom tenant ID. Derived admin tenant IDs such as `m-<tenantId>` and `t-<tenantId>` reach 38 characters, within the 64-character ID columns.
+
+## 2.14.0
+
+### Minor Changes
+
+- 9193c59: add `UserScope.PersonalAccessTokens` for authorizing personal access token management
+
+### Patch Changes
+
+- d89e507: support Node.js 26
+
+  Logto and the published packages now declare support for Node.js 22, 24 and 26. The minimum supported versions are 22.23.4, 24.22.1 and 26.12.1, which include the October 2026 Node.js security fixes.
+
+## 2.13.0
+
+### Minor Changes
+
+- ab106cdb82: add `UserScope.TrustedDevices` for authorizing trusted-device management
+
+### Patch Changes
+
+- ebfefb513d: fix date validation regex to match the complete string, rejecting trailing input after a valid date
+- 28c3c9283e: treat Gmail address aliases as the same address in custom email allowlist and blocklist rules
+
+  The matcher treats gmail.com and googlemail.com as equivalent and ignores local-part dots. The Console now shows custom email rule examples and Gmail matching behavior in the field descriptions, with shorter input placeholders.
+
+- Updated dependencies [7464c6a97a]
+- Updated dependencies [16f4b2e732]
+  - @logto/language-kit@1.4.0
+  - @logto/shared@3.4.3
+
+## 2.12.0
+
+### Minor Changes
+
+- af678dd84: add reusable email blocklist validation and matching helpers
+
+### Patch Changes
+
+- 1650be05e: fix email or email domain validation to match complete values and stricter domain labels
+- Updated dependencies [58cb52c705]
+  - @logto/shared@3.4.2
+
+## 2.11.0
+
+### Minor Changes
+
+- e1fadfb1a: add a shared username policy type, Zod guard, and default value
+- a88413689: add a shared username policy validator
+
+### Patch Changes
+
+- Updated dependencies [67b99bba85]
+  - @logto/shared@3.4.1
+
 ## 2.10.0
 
 ### Minor Changes

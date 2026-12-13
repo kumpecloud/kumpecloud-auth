@@ -1,4 +1,5 @@
 import {
+  ManagementApiScope,
   amemberSyncConfigPatchGuard,
   amemberSyncConfigResponseGuard,
   amemberSyncStoredConfigGuard,
@@ -16,6 +17,7 @@ import {
 
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 
 import type { ManagementApiRouter, RouterInitArgs } from '../types.js';
 
@@ -80,6 +82,7 @@ export default function amemberSyncRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/configs/amember-sync',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({
       response: amemberSyncConfigResponseGuard,
       status: [200],

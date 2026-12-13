@@ -1,5 +1,6 @@
 import { assert, trySafe } from '@silverhand/essentials';
 import { HTTPError } from 'got';
+import { z } from 'zod';
 
 import type {
   CreateConnector,
@@ -14,7 +15,7 @@ import {
   ConnectorType,
   validateConfig,
   parseJson,
-  replaceSendMessageHandlebars,
+  renderEmailTemplate,
   getConfigTemplateByType,
 } from '@logto/connector-kit';
 
@@ -25,6 +26,13 @@ import {
   sendEmailResponseGuard,
   sendMailErrorResponseGuard,
 } from './types.js';
+
+// Aliyun rejects a `ReplyAddress` with characters outside letters, digits, `_`, `.` and `-`
+// (e.g. `+`) as `InvalidReplyAddress.Malformed`, so validate it before sending.
+const replyAddressGuard = z.string().regex(/^[\w.-]+@[\w-]+(\.[\w-]+)+$/);
+
+const resolveAliyunReplyAddress = (email?: string): string | undefined =>
+  email && replyAddressGuard.safeParse(email).success ? email : undefined;
 
 const sendMessage =
   (
@@ -55,20 +63,27 @@ const sendMessage =
       )
     );
 
+    const { subject, content, sendFrom, replyTo } = renderEmailTemplate(
+      customTemplate ?? { subject: template.subject, content: template.content },
+      payload
+    );
+    // The i18n email template may customize the reply-to address. Skip it unless it also satisfies
+    // Aliyun's stricter address character set (e.g. a `+` alias is rejected).
+    const replyAddress = resolveAliyunReplyAddress(replyTo?.email);
+
     try {
       const httpResponse = await singleSendMail(
         {
           AccessKeyId: accessKeyId,
           RegionId: regionId,
           AccountName: accountName,
-          ReplyToAddress: 'false',
+          ReplyToAddress: replyAddress ? 'true' : 'false',
+          ...(replyAddress && { ReplyAddress: replyAddress }),
           AddressType: '1',
           ToAddress: to,
-          FromAlias: customTemplate?.sendFrom
-            ? replaceSendMessageHandlebars(customTemplate.sendFrom, payload)
-            : fromAlias,
-          Subject: replaceSendMessageHandlebars(template.subject, payload),
-          HtmlBody: replaceSendMessageHandlebars(template.content, payload),
+          FromAlias: sendFrom ?? fromAlias,
+          Subject: subject,
+          HtmlBody: content,
         },
         accessKeySecret
       );

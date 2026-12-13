@@ -1,6 +1,4 @@
-import type { TFuncKey } from 'i18next';
-
-import { getOssTenantMembersUpsellCopyKeys, shouldShowOssTenantMembersTab } from './utils';
+import { shouldShowOssTenantMembersTab, shouldShowOssTenantSettingsTab } from './utils';
 
 describe('shouldShowOssTenantMembersTab', () => {
   it('is disabled for self-hosted deployments', () => {
@@ -9,17 +7,34 @@ describe('shouldShowOssTenantMembersTab', () => {
   });
 });
 
-describe('getOssTenantMembersUpsellCopyKeys', () => {
-  it('uses dedicated i18n keys for the OSS members upsell card copy', () => {
-    const copyKeys = getOssTenantMembersUpsellCopyKeys();
-    const titleKey: TFuncKey<'translation', 'admin_console'> = copyKeys.title;
-    const descriptionKey: TFuncKey<'translation', 'admin_console'> = copyKeys.description;
-    const actionKey: TFuncKey<'translation', 'admin_console'> = copyKeys.action;
+describe('shouldShowOssTenantSettingsTab', () => {
+  const options = {
+    isCloud: false,
+    isMandatoryMfaEntitled: true,
+    isMfaRequired: false,
+  };
 
-    expect({ title: titleKey, description: descriptionKey, action: actionKey }).toEqual({
-      title: 'tenants.members.card_title',
-      description: 'tenants.members.card_description',
-      action: 'tenants.members.card_action',
-    });
+  it('shows the tab when the license grants mandatory MFA', () => {
+    expect(shouldShowOssTenantSettingsTab(options)).toBe(true);
+  });
+
+  it('hides the tab without the entitlement', () => {
+    expect(shouldShowOssTenantSettingsTab({ ...options, isMandatoryMfaEntitled: false })).toBe(
+      false
+    );
+  });
+
+  it('keeps the tab while MFA is required, so it can be turned off after the license lapses', () => {
+    expect(
+      shouldShowOssTenantSettingsTab({
+        ...options,
+        isMandatoryMfaEntitled: false,
+        isMfaRequired: true,
+      })
+    ).toBe(true);
+  });
+
+  it('hides the tab on cloud', () => {
+    expect(shouldShowOssTenantSettingsTab({ ...options, isCloud: true })).toBe(false);
   });
 });

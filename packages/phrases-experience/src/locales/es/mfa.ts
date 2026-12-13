@@ -21,7 +21,7 @@ const mfa = {
   send_to_phone: 'Enviar a {{identifier}}',
   onboarding: 'Activar la verificación de 2 pasos',
   onboarding_description:
-    'Proteja su cuenta con la verificación de 2 pasos. Elija uno o más métodos: Passkey, aplicación de autenticación (OTP), código de verificación por SMS o códigos de respaldo.',
+    'Proteja su cuenta con la verificación de 2 pasos. Elija uno o más métodos para verificar su identidad al iniciar sesión.',
   enable_mfa: 'Activar la verificación de 2 pasos',
   add_mfa_factors: 'Agregar verificación de 2 pasos',
   add_mfa_description:
@@ -70,9 +70,16 @@ const mfa = {
   verify_via_passkey: 'Verificar mediante contraseña',
   verify_via_passkey_description:
     'Use la contraseña para verificar mediante la contraseña de su dispositivo o biometría, escanee el código QR o use una clave de seguridad USB como YubiKey.',
+  trust_this_device_title: 'Confiar en este dispositivo',
+  trust_this_device_description:
+    'Puedes omitir la verificación MFA en este dispositivo cuando vuelvas a iniciar sesión.',
+  trust_this_device_one: 'Confiar en este dispositivo durante {{count}} día',
+  trust_this_device_two: 'Confiar en este dispositivo durante {{count}} días',
+  trust_this_device_few: 'Confiar en este dispositivo durante {{count}} días',
+  trust_this_device_many: 'Confiar en este dispositivo durante {{count}} días',
+  trust_this_device_other: 'Confiar en este dispositivo durante {{count}} días',
   secret_key_copied: 'Clave secreta copiada.',
   backup_code_copied: 'Código de respaldo copiado.',
-  webauthn_not_ready: 'WebAuthn aún no está listo. Por favor, inténtelo de nuevo más tarde.',
   webauthn_not_supported: 'WebAuthn no es compatible con este navegador.',
   webauthn_failed_to_create: 'Error al crear. Por favor, inténtelo de nuevo.',
   webauthn_failed_to_verify: 'Error al verificar. Por favor, inténtelo de nuevo.',
