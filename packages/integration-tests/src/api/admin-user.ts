@@ -13,6 +13,7 @@ import type {
   PersonalAccessToken,
   Role,
   SessionGrantRevokeTarget,
+  TrustedDeviceResponse,
   User,
   UserProfileResponse,
   UserSsoIdentity,
@@ -23,6 +24,7 @@ import { conditional, type Nullable } from '@silverhand/essentials';
 import { authedAdminApi } from './api.js';
 
 export type CreateUserPayload = Partial<{
+  id: string;
   primaryEmail: string;
   primaryPhone: string;
   username: string;
@@ -155,16 +157,22 @@ export const getUserMfaVerifications = async (userId: string) =>
 export const deleteUserMfaVerification = async (userId: string, mfaVerificationId: string) =>
   authedAdminApi.delete(`users/${userId}/mfa-verifications/${mfaVerificationId}`);
 
+export const verifyUserMfaTotp = async (userId: string, code: string) =>
+  authedAdminApi.post(`users/${userId}/mfa-verifications/totp/verify`, { json: { code } });
+
 export const createUserMfaVerification = async (userId: string, type: MfaFactor) =>
-  authedAdminApi
-    .post(`users/${userId}/mfa-verifications`, { json: { type } })
-    .json<
-      | { type: MfaFactor.TOTP; secret: string; secretQrCode: string }
-      | { type: MfaFactor.BackupCode; codes: string[] }
-    >();
+  authedAdminApi.post(`users/${userId}/mfa-verifications`, { json: { type } }).json<
+    | { type: MfaFactor.TOTP; secret: string; secretQrCode: string }
+    | { type: MfaFactor.BackupCode; codes: string[] }
+    | {
+        type: MfaFactor.EmailVerificationCode | MfaFactor.PhoneVerificationCode;
+        id: string;
+        createdAt: string;
+      }
+  >();
 
 type UserLogtoConfig = {
-  mfa: { enabled?: boolean; skipped?: boolean; skipMfaOnSignIn?: boolean };
+  mfa: { enabled?: boolean; skipped?: boolean; required?: boolean; skipMfaOnSignIn?: boolean };
   passkeySignIn: { skipped?: boolean };
 };
 
@@ -217,6 +225,12 @@ export const updatePersonalAccessTokenLegacy = async (
       json: body,
     })
     .json<PersonalAccessToken>();
+
+export const getUserTrustedDevices = async (userId: string) =>
+  authedAdminApi.get(`users/${userId}/trusted-devices`).json<TrustedDeviceResponse[]>();
+
+export const deleteUserTrustedDevice = async (userId: string, trustedDeviceId: string) =>
+  authedAdminApi.delete(`users/${userId}/trusted-devices/${trustedDeviceId}`);
 
 export const getUserIdentity = async (
   userId: string,

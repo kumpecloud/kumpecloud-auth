@@ -1,4 +1,11 @@
-import { type AdaptiveMfa, MfaFactor, MfaPolicy } from '@logto/schemas';
+import {
+  type AdaptiveMfa,
+  defaultTrustedDevicePolicy,
+  MfaFactor,
+  MfaPolicy,
+  MfaVerificationCodeEnrollment,
+  type TrustedDevicePolicy,
+} from '@logto/schemas';
 import { conditional } from '@silverhand/essentials';
 
 import {
@@ -71,8 +78,15 @@ export const normalizeSetUpPrompt = (policy: MfaPolicy, adaptiveMfaEnabled: bool
 };
 
 export const convertMfaConfigToForm = (
-  { policy, factors, organizationRequiredMfaPolicy }: MfaConfig,
-  adaptiveMfa?: AdaptiveMfa
+  {
+    policy,
+    factors,
+    organizationRequiredMfaPolicy,
+    skipAdditionalBindingSuggestion,
+    verificationCodeEnrollment,
+  }: MfaConfig,
+  adaptiveMfa?: AdaptiveMfa,
+  trustedDevice?: TrustedDevicePolicy
 ): MfaConfigForm => ({
   isMandatory: policy === MfaPolicy.Mandatory,
   setUpPrompt: normalizeSetUpPrompt(policy, Boolean(adaptiveMfa?.enabled)),
@@ -81,8 +95,12 @@ export const convertMfaConfigToForm = (
   backupCodeEnabled: factors.includes(MfaFactor.BackupCode),
   emailVerificationCodeEnabled: factors.includes(MfaFactor.EmailVerificationCode),
   phoneVerificationCodeEnabled: factors.includes(MfaFactor.PhoneVerificationCode),
+  verificationCodeEnrollment: verificationCodeEnrollment ?? MfaVerificationCodeEnrollment.Implicit,
   organizationRequiredMfaPolicy,
+  additionalBindingSuggestionEnabled: !skipAdditionalBindingSuggestion,
   adaptiveMfaEnabled: Boolean(adaptiveMfa?.enabled),
+  trustedDeviceEnabled: trustedDevice?.enabled ?? defaultTrustedDevicePolicy.enabled,
+  trustedDeviceDurationDays: trustedDevice?.durationDays ?? defaultTrustedDevicePolicy.durationDays,
 });
 
 export const convertMfaFormToConfig = (mfaConfigForm: MfaConfigForm): MfaConfig => {
@@ -95,7 +113,9 @@ export const convertMfaFormToConfig = (mfaConfigForm: MfaConfigForm): MfaConfig 
     backupCodeEnabled,
     emailVerificationCodeEnabled,
     phoneVerificationCodeEnabled,
+    verificationCodeEnrollment,
     organizationRequiredMfaPolicy,
+    additionalBindingSuggestionEnabled,
   } = mfaConfigForm;
 
   const factors = [
@@ -116,6 +136,15 @@ export const convertMfaFormToConfig = (mfaConfigForm: MfaConfigForm): MfaConfig 
       : normalizeSetUpPrompt(setUpPrompt, adaptiveMfaEnabled),
     factors,
     ...conditional(shouldIncludeOrganizationRequiredMfaPolicy && { organizationRequiredMfaPolicy }),
+    ...conditional(
+      !additionalBindingSuggestionEnabled && { skipAdditionalBindingSuggestion: true }
+    ),
+    // Absent means implicit
+    ...conditional(
+      verificationCodeEnrollment === MfaVerificationCodeEnrollment.Explicit && {
+        verificationCodeEnrollment,
+      }
+    ),
   };
 };
 
@@ -125,11 +154,15 @@ export const validateBackupCodeFactor = (factors: MfaFactor[]): boolean => {
 
 export const buildMfaPatchPayload = (
   mfaConfigForm: MfaConfigForm
-): { mfa: MfaConfig; adaptiveMfa: AdaptiveMfa } => {
+): { mfa: MfaConfig; adaptiveMfa: AdaptiveMfa; trustedDevice: TrustedDevicePolicy } => {
   const mfa = convertMfaFormToConfig(mfaConfigForm);
 
   return {
     mfa,
     adaptiveMfa: { enabled: mfaConfigForm.adaptiveMfaEnabled },
+    trustedDevice: {
+      enabled: mfaConfigForm.trustedDeviceEnabled,
+      durationDays: mfaConfigForm.trustedDeviceDurationDays,
+    },
   };
 };

@@ -1,4 +1,5 @@
 import {
+  ManagementApiScope,
   type OrganizationKeys,
   type CreateOrganization,
   type Organization,
@@ -11,6 +12,7 @@ import { z } from 'zod';
 import { buildManagementApiContext, truncateMembershipDelta } from '#src/libraries/hook/utils.js';
 import { type QuotaLibrary } from '#src/libraries/quota.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 import type OrganizationQueries from '#src/queries/organization/index.js';
 import { userSearchKeys } from '#src/queries/user.js';
@@ -27,11 +29,13 @@ export default function userRoutes(
 ) {
   router.get(
     '/:id/users',
+    koaManagementApiPermission(ManagementApiScope.ReadOrganizations),
     koaPagination(),
     koaGuard({
       query: z.object({
         q: z.string().optional(),
         organizationRoleId: z.string().min(1).optional(),
+        roleId: z.string().min(1).optional(),
       }),
       params: z.object({ id: z.string().min(1) }),
       response: userWithOrganizationRolesGuard.array(),
@@ -39,20 +43,24 @@ export default function userRoutes(
     }),
     async (ctx, next) => {
       const search = parseSearchOptions(userSearchKeys, ctx.guard.query);
-      const { organizationRoleId } = ctx.guard.query;
-      const organizationRoleFilter = organizationRoleId ? { organizationRoleId } : {};
+      const { organizationRoleId, roleId } = ctx.guard.query;
 
       const [totalCount, entities] = await organizations.relations.users.getUsersByOrganizationId(
         ctx.guard.params.id,
         ctx.pagination,
         search,
-        organizationRoleFilter
+        { organizationRoleId, roleId }
       );
 
       ctx.pagination.totalCount = totalCount;
       ctx.body = entities.map((user) => ({
         ...user,
-        avatar: resolveUserAvatar(user, ctx.gravatarEnabled),
+        avatar: resolveUserAvatar(
+          user,
+          'gravatarEnabled' in ctx && typeof ctx.gravatarEnabled === 'boolean'
+            ? ctx.gravatarEnabled
+            : false
+        ),
       }));
 
       return next();
@@ -61,6 +69,7 @@ export default function userRoutes(
 
   router.post(
     '/:id/users',
+    koaManagementApiPermission(ManagementApiScope.UpdateOrganizations),
     koaGuard({
       params: z.object({ id: z.string().min(1) }),
       body: z.object({ userIds: z.string().min(1).array().nonempty() }),
@@ -111,6 +120,7 @@ export default function userRoutes(
 
   router.put(
     '/:id/users',
+    koaManagementApiPermission(ManagementApiScope.UpdateOrganizations),
     koaGuard({
       params: z.object({ id: z.string().min(1) }),
       body: z.object({ userIds: z.string().min(1).array() }),
@@ -162,6 +172,7 @@ export default function userRoutes(
 
   router.delete(
     '/:id/users/:userId',
+    koaManagementApiPermission(ManagementApiScope.UpdateOrganizations),
     koaGuard({
       params: z.object({ id: z.string().min(1), userId: z.string().min(1) }),
       status: [204, 422],

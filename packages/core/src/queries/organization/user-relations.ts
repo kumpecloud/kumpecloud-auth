@@ -2,12 +2,15 @@ import {
   Organizations,
   OrganizationRoles,
   Users,
+  UsersRoles,
   OrganizationUserRelations,
   OrganizationRoleUserRelations,
+  type Organization,
   type OrganizationWithRoles,
   type UserWithOrganizationRoles,
   type FeaturedUser,
   userInfoSelectFields,
+  type User,
 } from '@logto/schemas';
 import { sql, type CommonQueryMethods } from '@silverhand/slonik';
 
@@ -18,6 +21,11 @@ import { convertToIdentifiers } from '#src/utils/sql.js';
 import { type userSearchKeys } from '../user.js';
 
 import { aggregateRoles } from './utils.js';
+
+type MemberMfaProfile = Pick<
+  User,
+  'id' | 'username' | 'primaryEmail' | 'primaryPhone' | 'name' | 'avatar' | 'mfaVerifications'
+>;
 
 /** The query class for the organization - user relation. */
 export class UserRelationQueries extends TwoRelationsQueries<typeof Organizations, typeof Users> {
@@ -79,6 +87,46 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
     `);
   }
 
+  /**
+   * Get the members of an organization with the profile that decides whether they have MFA
+   * configured, i.e. their stored MFA verifications and their primary email and phone, which are
+   * implicit MFA factors when enabled in the sign-in experience.
+   */
+  async getMembersWithMfaProfile(organizationId: string): Promise<readonly MemberMfaProfile[]> {
+    const users = convertToIdentifiers(Users, true);
+    const relations = convertToIdentifiers(OrganizationUserRelations, true);
+
+    return this.pool.any<MemberMfaProfile>(sql`
+      select
+        ${users.fields.id},
+        ${users.fields.username},
+        ${users.fields.primaryEmail},
+        ${users.fields.primaryPhone},
+        ${users.fields.name},
+        ${users.fields.avatar},
+        ${users.fields.mfaVerifications}
+      from ${relations.table}
+      join ${users.table}
+        on ${relations.fields.userId} = ${users.fields.id}
+      where ${relations.fields.organizationId} = ${organizationId}
+      order by ${users.fields.createdAt}
+    `);
+  }
+
+  async hasUserDisallowedTrustedDeviceOrganization(userId: string): Promise<boolean> {
+    const organizations = convertToIdentifiers(Organizations, true);
+    const relations = convertToIdentifiers(OrganizationUserRelations, true);
+
+    return this.pool.exists(sql`
+      select 1
+      from ${relations.table}
+      join ${organizations.table}
+        on ${relations.fields.organizationId} = ${organizations.fields.id}
+      where ${relations.fields.userId} = ${userId}
+        and ${organizations.fields.isTrustedDeviceAllowed} = false
+    `);
+  }
+
   async getFeatured(
     organizationId: string
   ): Promise<[totalNumber: number, users: readonly FeaturedUser[]]> {
@@ -106,6 +154,36 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
     ]);
 
     return [Number(count), data];
+  }
+
+  /** Get `(id, name)` for all organizations a user belongs to without role aggregation. */
+  async getOrganizationIdsAndNamesByUserId(
+    userId: string
+  ): Promise<ReadonlyArray<Pick<Organization, 'id' | 'name'>>> {
+    const organizations = convertToIdentifiers(Organizations, true);
+    const { fields } = convertToIdentifiers(OrganizationUserRelations, true);
+
+    return this.pool.any<Pick<Organization, 'id' | 'name'>>(sql`
+      select
+        ${organizations.fields.id},
+        ${organizations.fields.name}
+      from ${this.table}
+      join ${organizations.table}
+        on ${fields.organizationId} = ${organizations.fields.id}
+      where ${fields.userId} = ${userId}
+      order by ${organizations.fields.createdAt}, ${organizations.fields.id}
+    `);
+  }
+
+  /** Check whether the user belongs to at least one organization. */
+  async hasOrganizationsByUserId(userId: string): Promise<boolean> {
+    const { fields } = convertToIdentifiers(OrganizationUserRelations, true);
+
+    return this.pool.exists(sql`
+      select 1
+      from ${this.table}
+      where ${fields.userId} = ${userId}
+    `);
   }
 
   /**
@@ -143,10 +221,11 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
     organizationId: string,
     { limit, offset }: GetEntitiesOptions,
     search?: SearchOptions<(typeof userSearchKeys)[number]>,
-    { organizationRoleId }: { organizationRoleId?: string } = {}
+    { organizationRoleId, roleId }: { organizationRoleId?: string; roleId?: string } = {}
   ): Promise<[totalNumber: number, entities: Readonly<UserWithOrganizationRoles[]>]> {
     const roles = convertToIdentifiers(OrganizationRoles, true);
     const users = convertToIdentifiers(Users, true);
+    const usersRoles = convertToIdentifiers(UsersRoles, true);
     const { fields } = convertToIdentifiers(OrganizationUserRelations, true);
     const relations = convertToIdentifiers(OrganizationRoleUserRelations, true);
     const organizationRoleFilterSql = organizationRoleId
@@ -160,6 +239,17 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
         )
       `
       : sql``;
+    const userRoleFilterSql = roleId
+      ? sql`
+        and exists (
+          select 1
+          from ${usersRoles.table}
+          where ${usersRoles.fields.tenantId} = ${fields.tenantId}
+            and ${usersRoles.fields.userId} = ${fields.userId}
+            and ${usersRoles.fields.roleId} = ${roleId}
+        )
+      `
+      : sql``;
 
     const [{ count }, entities] = await Promise.all([
       this.pool.one<{ count: string }>(sql`
@@ -169,6 +259,7 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
           on ${fields.userId} = ${users.fields.id}
         where ${fields.organizationId} = ${organizationId}
         ${organizationRoleFilterSql}
+        ${userRoleFilterSql}
         ${buildSearchSql(Users, search, sql`and `)}
       `),
       // Aggregate roles via LATERAL so the per-user role lookup runs at most `limit` times
@@ -181,7 +272,8 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
             userInfoSelectFields.map((field) => users.fields[field]),
             sql`, `
           )},
-          user_roles.${sql.identifier(['organizationRoles'])}
+          user_roles.${sql.identifier(['organizationRoles'])},
+          (${users.fields.passwordEncrypted} is not null) as ${sql.identifier(['hasPassword'])}
         from ${this.table}
         left join ${users.table}
           on ${fields.userId} = ${users.fields.id}
@@ -204,6 +296,7 @@ export class UserRelationQueries extends TwoRelationsQueries<typeof Organization
         ) as user_roles on true
         where ${fields.organizationId} = ${organizationId}
         ${organizationRoleFilterSql}
+        ${userRoleFilterSql}
         ${buildSearchSql(Users, search, sql`and `)}
         order by ${fields.userId}
         limit ${limit}

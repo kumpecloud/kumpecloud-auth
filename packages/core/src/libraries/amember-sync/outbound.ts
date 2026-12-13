@@ -7,7 +7,13 @@ import {
   type AMemberOutboundPushUser,
   type AMemberSyncLogger,
 } from '@logto/plugin-amember-sync';
-import { amemberSyncStoredConfigGuard, type JsonObject, type User, type UserProfile } from '@logto/schemas';
+import {
+  amemberSyncStoredConfigGuard,
+  type AMemberSyncStoredConfig,
+  type JsonObject,
+  type User,
+  type UserProfile,
+} from '@logto/schemas';
 import { ConsoleLog } from '@logto/shared';
 import chalk from 'chalk';
 
@@ -51,25 +57,42 @@ const toAMemberProvisionRequestError = (error: unknown): RequestError => {
   );
 };
 
-const getOutboundConfig = async (tenantId: string) => {
-  const tenant = await tenantPool.get(tenantId);
-  const stored =
-    (await tenant.queries.logtoConfigs.getAMemberSyncConfig()) ??
-    amemberSyncStoredConfigGuard.parse({ enabled: false });
+type AMemberConfigQueries = {
+  logtoConfigs: {
+    getAMemberSyncConfig: () => Promise<AMemberSyncStoredConfig | undefined>;
+  };
+};
+
+const readStoredAMemberSyncConfig = async (
+  tenantId: string,
+  queries?: AMemberConfigQueries
+): Promise<AMemberSyncStoredConfig> => {
+  const stored = queries
+    ? await queries.logtoConfigs.getAMemberSyncConfig()
+    : await tenantPool
+        .get(tenantId)
+        .then(async (tenant) => tenant.queries.logtoConfigs.getAMemberSyncConfig());
+
+  return stored ?? amemberSyncStoredConfigGuard.parse({ enabled: false });
+};
+
+const getOutboundConfig = async (tenantId: string, queries?: AMemberConfigQueries) => {
+  const stored = await readStoredAMemberSyncConfig(tenantId, queries);
   const config = resolveAMemberOutboundConfig(tenantId, stored);
 
   if (!config) {
     return;
   }
 
+  const tenant = await tenantPool.get(tenantId);
   return { tenant, config };
 };
 
-export const requiresAMemberUserProvisioning = async (tenantId: string): Promise<boolean> => {
-  const tenant = await tenantPool.get(tenantId);
-  const stored =
-    (await tenant.queries.logtoConfigs.getAMemberSyncConfig()) ??
-    amemberSyncStoredConfigGuard.parse({ enabled: false });
+export const requiresAMemberUserProvisioning = async (
+  tenantId: string,
+  queries?: AMemberConfigQueries
+): Promise<boolean> => {
+  const stored = await readStoredAMemberSyncConfig(tenantId, queries);
 
   return resolveAMemberOutboundConfig(tenantId, stored) !== undefined;
 };
@@ -85,9 +108,10 @@ type AMemberUserCreateInput = {
 
 export const validateAMemberOutboundUserCreateInput = async (
   tenantId: string,
-  input: AMemberUserCreateInput
+  input: AMemberUserCreateInput,
+  queries?: AMemberConfigQueries
 ): Promise<void> => {
-  if (!(await requiresAMemberUserProvisioning(tenantId))) {
+  if (!(await requiresAMemberUserProvisioning(tenantId, queries))) {
     return;
   }
 
@@ -129,12 +153,14 @@ const pushUserToAMember = async ({
   tenantId,
   user,
   plainPassword,
+  queries,
 }: {
   tenantId: string;
   user: User;
   plainPassword?: string;
+  queries?: AMemberConfigQueries;
 }) => {
-  const resolved = await getOutboundConfig(tenantId);
+  const resolved = await getOutboundConfig(tenantId, queries);
 
   if (!resolved) {
     return;
@@ -164,14 +190,15 @@ const pushUserToAMember = async ({
 export const provisionCreatedUserToAMember = async (
   tenantId: string,
   user: User,
-  plainPassword?: string
+  plainPassword?: string,
+  queries?: AMemberConfigQueries
 ): Promise<void> => {
-  if (!(await requiresAMemberUserProvisioning(tenantId))) {
+  if (!(await requiresAMemberUserProvisioning(tenantId, queries))) {
     return;
   }
 
   try {
-    await pushUserToAMember({ tenantId, user, plainPassword });
+    await pushUserToAMember({ tenantId, user, plainPassword, queries });
   } catch (error: unknown) {
     consoleLog.error('aMember user provisioning failed', {
       err: error,

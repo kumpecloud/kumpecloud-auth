@@ -1,7 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { isCryptMd5Hash } from '@logto/shared/universal';
 
 import { checkCryptMd5Password, hashCryptMd5 } from './crypt-md5.js';
-import { isCryptMd5Hash } from '@logto/shared/universal';
 
 describe('crypt-md5', () => {
   it('detects unix md5 crypt hashes', () => {

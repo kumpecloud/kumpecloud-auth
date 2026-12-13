@@ -4,6 +4,7 @@ import type { User, UserOnboardingData } from '@logto/schemas';
 import {
   AdminTenantRole,
   InteractionEvent,
+  LogtoActionKey,
   MfaFactor,
   OrganizationInvitationStatus,
   SignInMode,
@@ -14,6 +15,7 @@ import {
   defaultTenantId,
   getTenantOrganizationId,
   getTenantRole,
+  userLogtoConfigGuard,
   userMfaDataKey,
   userOnboardingDataKey,
 } from '@logto/schemas';
@@ -21,11 +23,13 @@ import { generateStandardId } from '@logto/shared';
 import { conditional, conditionalArray } from '@silverhand/essentials';
 
 import { EnvSet } from '#src/env-set/index.js';
+import RequestError from '#src/errors/RequestError/index.js';
 import { assignInteractionResults } from '#src/libraries/session/index.js';
 import { encryptUserPassword } from '#src/libraries/user.utils.js';
 import type { LogEntry, WithLogContext } from '#src/middleware/koa-audit-log.js';
 import type { WithInteractionDetailsContext } from '#src/middleware/koa-interaction-details.js';
 import type TenantContext from '#src/tenants/TenantContext.js';
+import assertThat from '#src/utils/assert-that.js';
 import { getTenantId } from '#src/utils/tenant.js';
 
 import { type WithInteractionHooksContext } from '../middleware/koa-interaction-hooks.js';
@@ -102,6 +106,12 @@ async function handleSubmitRegister(
   const {
     users: { generateUserId, insertUser },
   } = libraries;
+
+  // Only the Experience API runs the Pre-register action, so legacy refuses while it's enabled.
+  assertThat(
+    !(await libraries.actions.isActionEnabled(LogtoActionKey.PreRegister)),
+    new RequestError({ code: 'action.registration_denied', status: 422 })
+  );
 
   const { pendingAccountId, mfaSkipped } = interaction;
   const id = pendingAccountId ?? (await generateUserId());
@@ -194,10 +204,13 @@ async function handleSubmitRegister(
 
   // JIT provisioning for email domain
   if (user.primaryEmail) {
-    const provisionedOrganizations = await libraries.users.provisionOrganizations({
-      userId: id,
-      email: user.primaryEmail,
-    });
+    // `primaryEmail` is not necessarily verified here: social registration copies it from the
+    // IdP profile without requiring an `emailVerified` identifier. See the TODO on
+    // `provisionOrganizationsByEmailDomain`.
+    const provisionedOrganizations = await libraries.users.provisionOrganizationsByEmailDomain(
+      id,
+      user.primaryEmail
+    );
 
     for (const { organizationId } of provisionedOrganizations) {
       ctx.appendDataHookContext('Organization.Membership.Updated', {
@@ -240,7 +253,10 @@ async function handleSubmitSignIn(
       mfaSkipped && {
         logtoConfig: {
           ...user.logtoConfig,
+          // Merge instead of replacing, so admin-managed MFA data such as `required` is not
+          // cleared by the legacy flow, which does not understand those fields.
           [userMfaDataKey]: {
+            ...userLogtoConfigGuard.safeParse(user.logtoConfig).data?.[userMfaDataKey],
             skipped: true,
           },
         },

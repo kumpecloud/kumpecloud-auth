@@ -11,12 +11,72 @@ const tenants = {
     amember_sync: 'aMember sync',
     subscription: 'Plan ve faturalandırma',
     billing_history: 'Fatura geçmişi',
+    license: 'Lisans',
+  },
+  license: {
+    purchase_title: 'SELF-HOSTED PLANLAR',
+    purchase_description:
+      'Self-hosted Pro ve Kurumsal planlar, kendi örneğinizde Logto markasını gizleme, kendi arayüzünüzü kullanma, konsolda iş birliği ve sınırsız SAML uygulaması gibi ücretli özellikleri açar. Lisans anahtarınızı almak için bir plan satın alın.',
+    buy_license_button: 'Lisans satın al',
+    install_title: 'LİSANS KURULUMU',
+    install_description:
+      'Self-hosted plan satın aldıktan sonra aldığınız lisans anahtarını yapıştırın.',
+    install_button: 'Lisansı kur',
+    key_field: 'Lisans anahtarı',
+    key_field_cloud_description:
+      "Anahtar örneğinizde doğrulanır ve lisans yenilendiğinde Logto'ya gönderilir. Elinizdeki anahtarın süresi dolduysa Logto Cloud'dan yeni bir anahtar alın.",
+    key_placeholder: 'Lisans anahtarınızı buraya yapıştırın',
+    installed_toast: 'Lisans başarıyla kuruldu.',
+    details_title: 'LİSANS',
+    details_description: 'Bu örneğe kurulu lisans ve neleri kapsadığı.',
+    plan_field: 'Plan',
+    environment_field: 'Ortam',
+    environment_production: 'Üretim',
+    environment_non_production: 'Üretim dışı',
+    expires_at_field: 'Bitiş tarihi',
+    installed_at_field: 'Kurulum tarihi',
+    last_refreshed_at_field: 'Son yenileme tarihi',
+    grace_ends_at_field: 'Ek süre bitiş tarihi',
+    refresh_expired_description:
+      'Lisans anahtarının süresi {{expiresAt}} tarihinde doldu. Logto anahtarı yenilemeyi denerken lisanslı özellikler {{graceEndsAt}} tarihine kadar kullanılabilir.',
+    refresh_refused_description:
+      'Lisans {{reason}} olduğu için lisans yenileme reddedildi. Lisanslı özellikler {{graceEndsAt}} tarihine kadar kullanılabilir.',
+    refusal_reason_canceled: 'iptal edildi',
+    refusal_reason_unpaid: 'ödenmedi',
+    refusal_reason_expired: 'süresi doldu',
+    refusal_reason_revoked: 'geri alındı',
+    refusal_reason_unknown: 'kullanılamıyor',
+    grace_expired_cloud_description:
+      "Lisansın ek süresi {{graceEndsAt}} tarihinde sona erdi. Bu örnek OSS varsayılanlarına döndü. Logto Cloud'dan yeni bir lisans anahtarı alın ve yeniden kurun.",
+    get_fresh_key_button: 'Yeni lisans anahtarı al',
+    replace_button: 'Lisansı değiştir',
+    usage_banner_description:
+      'Bu dağıtımın kullanımı, kendi barındırılan planının kullanım limitlerini aşıyor:',
+    usage_banner_metric: '{{metric}}: {{value}} (limit {{limit}})',
+    usage_banner_action:
+      'Planınızı yükseltmek veya kullanımınızı azaltmak için 30 gün içinde bizimle iletişime geçin.',
+    usage_metric_mau: 'Aylık aktif kullanıcılar',
+    usage_metric_access_tokens: 'Aylık erişim belirteçleri',
+    usage_metric_production_deployments: 'Üretim dağıtımları',
+    build_integrity_field: 'Derleme',
+    build_integrity_official: 'Resmi',
+    build_integrity_unofficial: 'Resmi olmayan',
+    build_integrity_modified: 'Değiştirilmiş',
+    build_integrity_unofficial_description:
+      'Bu dağıtım resmi bir Logto sürüm derlemesi çalıştırmıyor. Logto Destek, değiştirilmiş koddan kaynaklanan sorunlarda yardımcı olamayabilir. Kendi Sunucunuzda Barındırılan Abonelik Koşulları kapsamında lisans doğrulamasına müdahale edilmesine izin verilmez.',
+    build_integrity_modified_description:
+      'Bu Logto sürüm derlemesindeki bazı dosyalar değiştirilmiş. Logto Destek, değiştirilmiş koddan kaynaklanan sorunlarda yardımcı olamayabilir. Kendi Sunucunuzda Barındırılan Abonelik Koşulları kapsamında lisans doğrulamasına müdahale edilmesine izin verilmez.',
+    build_integrity_terms_action: 'Koşulları görüntüle',
   },
   members: {
     card_title: 'Kiracıları Logto Cloud ile daha güvenli yönetin',
     card_description:
       'Tek bir yönetici hesabını paylaşmadan kiracınıza yöneticiler veya iş birlikçileri ekleyin.',
     card_action: 'Logto Cloud’u keşfedin',
+    self_hosted_card_title: 'Kiracıları self-hosted planlarla daha güvenli yönetin',
+    self_hosted_card_description:
+      'Tek bir yönetici hesabını paylaşmadan kiracınıza yöneticiler veya iş birlikçileri ekleyin.',
+    self_hosted_card_action: 'Self-hosted planları keşfedin',
   },
   settings: {
     title: 'AYARLAR',
@@ -42,6 +102,16 @@ const tenants = {
     tenant_mfa: 'Çok faktörlü kimlik doğrulama',
     tenant_mfa_description:
       'Üyelerinizin bu kiracıya erişmek için çok faktörlü kimlik doğrulamayı yapılandırmasını zorunlu kılın.',
+    oss_description: 'Üyelerin bu örnekte Konsol’a nasıl eriştiğini yönetin.',
+    tenant_mfa_confirm_title: 'Tüm üyeler için MFA zorunlu olsun mu?',
+    tenant_mfa_confirm_description:
+      'Bu üyeler henüz MFA yapılandırmadı. Oturumları açık kalır ve bir sonraki girişlerinde yapılandırmaları istenir:',
+    tenant_mfa_confirm_self:
+      'Siz de henüz MFA yapılandırmadınız. Bir sonraki girişinizden önce hesap ayarlarınızdan yapılandırın.',
+    tenant_mfa_confirm_button: 'MFA’yı zorunlu kıl',
+    tenant_mfa_setup_required:
+      'Bu kiracı çok faktörlü kimlik doğrulama gerektiriyor. Şimdi yapılandırın, aksi halde bir sonraki girişinizde istenecek.',
+    tenant_mfa_setup_action: 'MFA yapılandır',
     enterprise_sso: 'Enterprise SSO',
     enterprise_sso_description:
       'Ücretli planlarda kullanılabilir. Tüm üyelerin kuruluşunuzun kimlik sağlayıcısını kullanarak Logto Cloud Konsoluna giriş yapabilmesi için Enterprise SSO etkinleştirmek üzere bizimle iletişime geçin.',
@@ -97,6 +167,12 @@ const tenants = {
     sync_triggered: 'aMember inbound sync started.',
   },
 
+  view_only: {
+    tag: 'Yalnızca görüntüleme',
+    notification:
+      'Bu kiracıya yalnızca görüntüleme erişiminiz var. Değişiklik yapmanız gerekiyorsa bir kiracı yöneticisine başvurun.',
+    hidden: 'Görüntüleyicilerden gizli',
+  },
   deletion_card: {
     title: 'SİL',
     tenant_deletion: 'Kiracıyı Sil',

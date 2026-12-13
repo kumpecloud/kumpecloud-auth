@@ -9,6 +9,13 @@ import {
   validateConfig,
   getValue,
   getAccessTokenByRefreshToken,
+  ConnectorErrorCodes,
+  DemoConnector,
+  ServiceConnector,
+  demoConnectorIds,
+  serviceConnectorIds,
+  HostedMessagingError,
+  HostedMessagingErrorReason,
 } from './index.js';
 
 describe('validateConfig', () => {
@@ -201,5 +208,50 @@ describe('getAccessTokenByRefreshToken', () => {
       .reply(200, mockTokenResponse);
     const { access_token } = await getAccessTokenByRefreshToken(mockedConfig, mockRefreshToken);
     expect(access_token).toEqual(mockTokenResponse.access_token);
+  });
+
+  it('should normalize an array `scope` to a space-delimited string', async () => {
+    nock(tokenEndpoint)
+      .post('')
+      .reply(200, { ...mockTokenResponse, scope: ['chat:read', 'chat:edit'] });
+    const { scope } = await getAccessTokenByRefreshToken(mockedConfig, mockRefreshToken);
+    expect(scope).toEqual('chat:read chat:edit');
+  });
+
+  it('should surface the error response body from the token endpoint', async () => {
+    const errorBody = { error: 'invalid_grant', error_description: 'Invalid refresh token' };
+    nock(tokenEndpoint).post('').reply(400, errorBody);
+    await expect(
+      getAccessTokenByRefreshToken(mockedConfig, mockRefreshToken)
+    ).rejects.toMatchObject({
+      code: ConnectorErrorCodes.General,
+      data: { message: JSON.stringify(errorBody) },
+    });
+  });
+});
+
+describe('connector identifiers and hosted messaging exports', () => {
+  it('excludes legacy logto-sms from demo connectors and exposes ServiceConnector.Sms', () => {
+    expect(DemoConnector).toEqual({
+      Social: 'logto-social-demo',
+    });
+    expect(demoConnectorIds).toEqual(['logto-social-demo']);
+    expect(demoConnectorIds).not.toContain('logto-sms');
+
+    expect(ServiceConnector).toEqual({
+      Email: 'logto-email',
+      Sms: 'logto-sms-service',
+    });
+    expect(serviceConnectorIds).toEqual(['logto-email', 'logto-sms-service']);
+  });
+
+  it('re-exports HostedMessagingError from root entrypoint', () => {
+    const error = new HostedMessagingError({
+      reason: HostedMessagingErrorReason.InsufficientBalance,
+    });
+
+    expect(error).toBeInstanceOf(HostedMessagingError);
+    expect(error.code).toBe(ConnectorErrorCodes.UsageLimitExceeded);
+    expect(error.reason).toBe(HostedMessagingErrorReason.InsufficientBalance);
   });
 });

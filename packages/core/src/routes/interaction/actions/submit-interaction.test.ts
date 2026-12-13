@@ -1,6 +1,7 @@
 /* eslint-disable max-lines */
 import {
   InteractionEvent,
+  LogtoActionKey,
   adminConsoleApplicationId,
   adminTenantId,
   userMfaDataKey,
@@ -161,6 +162,18 @@ describe('submit action', () => {
         ...upsertProfile,
       },
     });
+  });
+
+  it('refuses to register while the Pre-register action is enabled', async () => {
+    const isActionEnabled = jest
+      .spyOn(tenant.libraries.actions, 'isActionEnabled')
+      .mockResolvedValueOnce(true);
+
+    await expect(
+      submitInteraction({ event: InteractionEvent.Register, profile, identifiers }, ctx, tenant)
+    ).rejects.toMatchObject({ code: 'action.registration_denied', status: 422 });
+    expect(isActionEnabled).toBeCalledWith(LogtoActionKey.PreRegister);
+    expect(insertUser).not.toBeCalled();
   });
 
   it('register and use pendingAccountId', async () => {
@@ -401,6 +414,43 @@ describe('submit action', () => {
       lastSignInAt: now,
       logtoConfig: {
         [userMfaDataKey]: {
+          skipped: true,
+        },
+      },
+    });
+  });
+
+  it('sign-in with mfaSkipped keeps the admin-managed MFA requirement', async () => {
+    getLogtoConnectorById.mockResolvedValueOnce({
+      metadata: { target: 'logto' },
+      dbEntry: { syncProfile: false },
+    });
+    userQueries.findUserById.mockResolvedValueOnce({
+      identities: { google: { userId: 'googleId', details: {} } },
+      mfaVerifications: [],
+      logtoConfig: { [userMfaDataKey]: { required: true } },
+    });
+    const interaction: VerifiedSignInInteractionResult = {
+      event: InteractionEvent.SignIn,
+      accountId: 'foo',
+      profile: { connectorId: 'logto', password: 'password' },
+      identifiers,
+      mfaSkipped: true,
+    };
+
+    await submitInteraction(interaction, ctx, tenant);
+
+    expect(updateUserById).toBeCalledWith('foo', {
+      passwordEncrypted: 'passwordEncrypted',
+      passwordEncryptionMethod: 'plain',
+      identities: {
+        logto: { userId: userInfo.id, details: userInfo },
+        google: { userId: 'googleId', details: {} },
+      },
+      lastSignInAt: now,
+      logtoConfig: {
+        [userMfaDataKey]: {
+          required: true,
           skipped: true,
         },
       },

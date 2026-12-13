@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import FormField from '@/ds-components/FormField';
 import InlineNotification from '@/ds-components/InlineNotification';
 import TextInput from '@/ds-components/TextInput';
+import useCurrentTenantScopes from '@/hooks/use-current-tenant-scopes';
 import {
   type SamlConnectorConfig,
   type SamlProviderConfig,
@@ -56,6 +57,7 @@ function SamlMetadataFormFields({
 
   const {
     setError,
+    clearErrors,
     control,
     register,
     formState: { errors },
@@ -108,6 +110,9 @@ function SamlMetadataFormFields({
                     setError={(error) => {
                       setError('x509Certificate', error);
                     }}
+                    clearError={() => {
+                      clearErrors('x509Certificate');
+                    }}
                     onChange={onChange}
                   />
                   {value && identityProviderConfig && (
@@ -137,6 +142,9 @@ function SamlMetadataFormFields({
                   fieldError={errors.metadata}
                   setError={(error) => {
                     setError('metadata', error);
+                  }}
+                  clearError={() => {
+                    clearErrors('metadata');
                   }}
                   onChange={onChange}
                 />
@@ -187,7 +195,10 @@ type SamlMetadataFormProps = {
 // Do not show inline notification and parsed config preview if it is on guide page.
 function SamlMetadataForm({ config, providerConfig }: SamlMetadataFormProps) {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
-  const { setValue } = useFormContext<SamlConnectorConfig>();
+  const { setValue, clearErrors } = useFormContext<SamlConnectorConfig>();
+  const {
+    access: { isReadOnly },
+  } = useCurrentTenantScopes();
   const identityProviderConfig = providerConfig?.identityProvider;
 
   const isConfigEmpty = !config || Object.keys(config).length === 0;
@@ -218,20 +229,23 @@ function SamlMetadataForm({ config, providerConfig }: SamlMetadataFormProps) {
       return;
     }
 
-    // Reset old format form values.
+    // Reset old format form values and errors.
     switch (formFormat) {
       case FormFormat.Url: {
         setValue('metadataUrl', undefined);
+        clearErrors('metadataUrl');
         break;
       }
       case FormFormat.Xml: {
         setValue('metadata', undefined);
+        clearErrors('metadata');
         break;
       }
       case FormFormat.Manual: {
         setValue('entityId', undefined);
         setValue('signInEndpoint', undefined);
         setValue('x509Certificate', undefined);
+        clearErrors(['entityId', 'signInEndpoint', 'x509Certificate']);
         break;
       }
     }
@@ -275,7 +289,7 @@ function SamlMetadataForm({ config, providerConfig }: SamlMetadataFormProps) {
         identityProviderConfig={identityProviderConfig}
         config={config}
       />
-      <SwitchFormatButton value={formFormat} onChange={onSelect} />
+      {!isReadOnly && <SwitchFormatButton value={formFormat} onChange={onSelect} />}
     </>
   );
 }

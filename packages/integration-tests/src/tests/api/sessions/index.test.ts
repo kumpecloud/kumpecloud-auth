@@ -9,9 +9,11 @@ import {
   getUserSessions,
   revokeUserGrant,
   revokeUserSession,
+  suspendUser,
 } from '#src/api/index.js';
 import { signInWithPassword } from '#src/helpers/experience/index.js';
 import { expectRejects } from '#src/helpers/index.js';
+import { initClientAndSignInForDefaultTenant } from '#src/helpers/profile.js';
 import {
   assertRefreshTokenInvalidGrant,
   assertRefreshTokenValid,
@@ -157,6 +159,28 @@ describe('Sessions API', () => {
     });
 
     await deleteApplication(app.id);
+  });
+
+  it('should revoke built-in client grants with first-party grants option', async () => {
+    await enableAllPasswordSignInMethods();
+
+    const { username, password } = generateNewUserProfile({ username: true, password: true });
+    const user = await userApi.create({ username, password });
+
+    const client = await initClientAndSignInForDefaultTenant(username, password);
+    const refreshToken = await client.getRefreshToken();
+    assert(refreshToken, new Error('No refresh token found'));
+
+    const { sessions } = await getUserSessions(user.id);
+    const session = findSessionByAppId(sessions, demoAppApplicationId);
+    assert(session, new Error('Built-in client session not found'));
+
+    await revokeUserSession(user.id, session.payload.uid, SessionGrantRevokeTarget.FirstParty);
+
+    await assertRefreshTokenInvalidGrant({
+      clientId: demoAppApplicationId,
+      refreshToken,
+    });
   });
 
   it('should revoke session with all grants target', async () => {
@@ -337,6 +361,35 @@ describe('Sessions API', () => {
     const { sessions } = await getUserSessions(user.id);
     const appSession = findSessionByAppId(sessions, app.id);
     expect(appSession).toBeUndefined();
+
+    await deleteApplication(app.id);
+  });
+
+  it('should revoke user sessions and refresh tokens when the user is suspended', async () => {
+    await enableAllPasswordSignInMethods();
+
+    const { username, password } = generateNewUserProfile({ username: true, password: true });
+    const user = await userApi.create({ username, password });
+
+    const { app, refreshToken } = await createAppAndSignInWithPassword({
+      username,
+      password,
+    });
+
+    assert(refreshToken, new Error('No refresh token found'));
+
+    const { sessions } = await getUserSessions(user.id);
+    expect(findSessionByAppId(sessions, app.id)).toBeTruthy();
+
+    await suspendUser(user.id, true);
+
+    const { sessions: sessionsAfterSuspension } = await getUserSessions(user.id);
+    expect(sessionsAfterSuspension).toHaveLength(0);
+
+    await assertRefreshTokenInvalidGrant({
+      clientId: app.id,
+      refreshToken,
+    });
 
     await deleteApplication(app.id);
   });

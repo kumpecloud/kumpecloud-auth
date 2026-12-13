@@ -13,6 +13,10 @@ const enterprise_sso_details = {
   custom_branding_title: 'Visualización',
   custom_branding_description:
     'Personalice el nombre y el logotipo que se muestra en el flujo de inicio de sesión único de los usuarios finales. Cuando está vacío, se utilizan los valores predeterminados.',
+  custom_branding_visibility_notice:
+    'El nombre y el logotipo son visibles para cualquier persona que abra tu página de inicio de sesión, a menos que "Mostrar nombres y logotipos de conectores SSO antes de que coincida el dominio de correo" esté desactivado en la experiencia de inicio de sesión. No incluyas información confidencial.',
+  custom_branding_console_sso_visibility_notice:
+    'El nombre y el logotipo pueden ser visibles en la página de inicio de sesión de Console antes de que coincida un dominio de correo electrónico. No incluyas información confidencial.',
   email_domain_field_name: 'Dominio de correo electrónico empresarial',
   email_domain_field_description:
     'Los usuarios con este dominio de correo electrónico pueden utilizar SSO para la autenticación. Verifique que el dominio pertenezca a la empresa.',
@@ -123,6 +127,11 @@ const enterprise_sso_details = {
     'El conector Entra ID (OIDC) no devuelve la reclamación `email_verified`, lo que significa que las direcciones de correo electrónico de Azure no están garantizadas como verificadas. Por defecto, Logto no sincronizará direcciones de correo electrónico no verificadas con el perfil del usuario. Habilite esta opción solo si confía en todas las direcciones de correo electrónico del directorio Entra ID.',
   trust_unverified_email_tip_oidc:
     'El conector OIDC puede no devolver la reclamación `email_verified`, lo que significa que las direcciones de correo electrónico del IdP no están garantizadas como verificadas. Por defecto, Logto no sincronizará direcciones de correo electrónico no verificadas con el perfil del usuario. Habilite esta opción solo si confía en todas las direcciones de correo electrónico del IdP.',
+  disable_email_sync: 'Desactivar la sincronización del correo electrónico',
+  disable_email_sync_label:
+    'No usar el correo electrónico del IdP como correo principal ni para vincular cuentas',
+  disable_email_sync_tip:
+    'Las aserciones SAML no incluyen ningún estado de verificación del correo electrónico. Si se activa, el atributo de correo electrónico mapeado arriba se sigue leyendo, pero Logto solo lo conserva en la identidad SSO como `unverifiedEmail`: no se guarda como correo principal ni se usa para vincular una cuenta existente. El primer inicio de sesión crea una cuenta nueva sin dirección de correo electrónico, o se rechaza si el registro está desactivado.',
   offline_access: {
     label: 'Refrescar token de acceso',
     description:

@@ -1,5 +1,6 @@
 import {
   InteractionEvent,
+  isVerificationCodeMfaFactor,
   MfaFactor,
   bindMfaPayloadGuard,
   verifyMfaPayloadGuard,
@@ -67,8 +68,12 @@ export default function mfaRoutes<T extends IRouterParamContext>(
           ? await queries.users.findUserById(accountId)
           : { mfaVerifications: [] };
         assertThat(
-          bindMfas.some(({ type }) => type !== MfaFactor.BackupCode) ||
-            mfaVerifications.some(({ type }) => type !== MfaFactor.BackupCode),
+          bindMfas.some(
+            ({ type }) => type !== MfaFactor.BackupCode && !isVerificationCodeMfaFactor(type)
+          ) ||
+            mfaVerifications.some(
+              ({ type }) => type !== MfaFactor.BackupCode && !isVerificationCodeMfaFactor(type)
+            ),
           'session.mfa.backup_code_can_not_be_alone'
         );
       } else {
@@ -128,23 +133,33 @@ export default function mfaRoutes<T extends IRouterParamContext>(
         interactionStorage,
         { accountId, rpId: hostname, origin }
       );
+      const { usedTimeStep, ...verifiedMfaResult } = verifiedMfa;
 
       // Update last used time
-      const user = await queries.users.findUserById(accountId);
-      await queries.users.updateUserById(accountId, {
-        mfaVerifications: user.mfaVerifications.map((mfa) => {
-          if (mfa.id !== verifiedMfa.id) {
-            return mfa;
-          }
+      if (usedTimeStep === undefined) {
+        const user = await queries.users.findUserById(accountId);
+        await queries.users.updateUserById(accountId, {
+          mfaVerifications: user.mfaVerifications.map((mfa) => {
+            if (mfa.id !== verifiedMfa.id) {
+              return mfa;
+            }
 
-          return {
-            ...mfa,
-            lastUsedAt: new Date().toISOString(),
-          };
-        }),
-      });
+            return {
+              ...mfa,
+              lastUsedAt: new Date().toISOString(),
+            };
+          }),
+        });
+      } else {
+        const updatedUser = await queries.users.updateUserTotpMfaVerificationLastUsed(
+          accountId,
+          verifiedMfa.id,
+          usedTimeStep
+        );
+        assertThat(updatedUser, 'session.mfa.invalid_totp_code');
+      }
 
-      await storeInteractionResult({ verifiedMfa }, ctx, provider, true);
+      await storeInteractionResult({ verifiedMfa: verifiedMfaResult }, ctx, provider, true);
 
       ctx.status = 204;
 

@@ -47,8 +47,25 @@ const session = {
     invalid_backup_code: 'Código de respaldo no válido.',
     mfa_policy_not_user_controlled: 'La política de MFA no está controlada por el usuario.',
     mfa_factor_not_enabled: 'El factor de MFA no está habilitado.',
+    mfa_factor_not_enrolled: 'El usuario no ha configurado este factor de MFA.',
     suggest_additional_mfa:
       'Para mayor protección, considera agregar otro método de MFA. Puedes omitir este paso y continuar.',
+  },
+  trusted_device_suggest_opt_in: 'Elige si quieres confiar en este dispositivo.',
+  step_up: {
+    invalid_interaction_event:
+      'La autenticación reforzada solo está disponible para interacciones de inicio de sesión.',
+    subject_not_found:
+      'No se encontró una sesión autenticada para la autenticación reforzada. Inicia sesión de nuevo.',
+    subject_mismatch:
+      'La cuenta que usaste no coincide con la cuenta con la que iniciaste sesión. Inténtalo de nuevo con la cuenta con la que iniciaste sesión.',
+    forbidden_route: 'Esta ruta no está permitida durante la autenticación reforzada.',
+    forbidden_identifier:
+      'No se permite un identificador durante la autenticación reforzada. Vuelve a intentarlo sin el campo de identificador.',
+    acr_not_satisfied:
+      'La verificación completada no cumple con el contexto de autenticación solicitado. Verifica otro método.',
+    require_verification:
+      'Se requiere la verificación con uno de tus métodos existentes para alcanzar el contexto de autenticación solicitado.',
   },
   passkey_sign_in: {
     pending_info_not_found:

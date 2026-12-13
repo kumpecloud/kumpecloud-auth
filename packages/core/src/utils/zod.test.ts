@@ -1,6 +1,8 @@
 import { languages, languageTagGuard } from '@logto/language-kit';
 import {
   ApplicationType,
+  classify,
+  jsonGuard,
   jsonObjectGuard,
   translationGuard,
   customContentGuard,
@@ -15,6 +17,7 @@ import {
   literal,
   union,
   preprocess,
+  undefined as zUndefined,
 } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
@@ -23,6 +26,15 @@ import type { ZodStringCheck } from './zod.js';
 import { zodTypeToSwagger } from './zod.js';
 
 describe('zodTypeToSwagger', () => {
+  it.each([jsonGuard, jsonObjectGuard, translationGuard, languageTagGuard])(
+    'preserves the OpenAPI form of a classified shared guard',
+    (guard) => {
+      expect(zodTypeToSwagger(classify(guard, { type: 'credential' }))).toEqual(
+        zodTypeToSwagger(guard)
+      );
+    }
+  );
+
   it('arbitrary object guard', () => {
     expect(zodTypeToSwagger(jsonObjectGuard)).toEqual({
       type: 'object',
@@ -141,6 +153,25 @@ describe('zodTypeToSwagger', () => {
         },
         y: {
           type: 'number',
+        },
+      },
+      required: ['x'],
+    });
+  });
+
+  it('object type with undefined property', () => {
+    expect(
+      zodTypeToSwagger(
+        object({
+          x: string(),
+          y: zUndefined(),
+        })
+      )
+    ).toEqual({
+      type: 'object',
+      properties: {
+        x: {
+          type: 'string',
         },
       },
       required: ['x'],

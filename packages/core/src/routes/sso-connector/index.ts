@@ -1,4 +1,5 @@
 import {
+  ManagementApiScope,
   ProductEvent,
   SsoConnectors,
   SsoProviderType,
@@ -12,6 +13,7 @@ import { z } from 'zod';
 import { EnvSet } from '#src/env-set/index.js';
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 import { koaReportSubscriptionUpdates, koaQuotaGuard } from '#src/middleware/koa-quota-guard.js';
 import { ssoConnectorCreateGuard, ssoConnectorPatchGuard } from '#src/routes/sso-connector/type.js';
@@ -24,7 +26,9 @@ import { captureEvent } from '../../utils/posthog.js';
 import { type ManagementApiRouter, type RouterInitArgs } from '../types.js';
 
 import ssoConnectorIdpInitiatedAuthConfigRoutes from './idp-initiated-auth-config.js';
+import samlSsoConnectorSigningKeyRoutes from './signing-key.js';
 import {
+  assertActiveSigningKeyForSignAuthnRequest,
   fetchConnectorProviderDetails,
   parseConnectorConfig,
   parseFactoryDetail,
@@ -39,7 +43,11 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
     router,
     {
       id: tenantId,
-      queries: { ssoConnectors, secrets },
+      queries: {
+        ssoConnectors,
+        secrets,
+        samlSsoConnectorSigningKeys: { findActiveSigningKeyBySsoConnectorId },
+      },
       libraries: {
         quota,
         ssoConnectors: { getSsoConnectorById, getSsoConnectors },
@@ -57,6 +65,7 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
   */
   router.get(
     '/sso-connector-providers',
+    koaManagementApiPermission(ManagementApiScope.ReadConnectors),
     koaGuard({
       response: ssoConnectorProvidersResponseGuard,
       status: [200],
@@ -107,6 +116,9 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
 
       // Validate the connector config if it's provided
       const parsedConfig = config && parseConnectorConfig(providerName, config);
+
+      // A new connector has no signing keys, so an enabled signAuthnRequest is always rejected.
+      await assertActiveSigningKeyForSignAuthnRequest(parsedConfig);
 
       // Validate the connector name is unique
       if (connectorName) {
@@ -166,6 +178,7 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
   /* Get all single sign on connectors */
   router.get(
     pathname,
+    koaManagementApiPermission(ManagementApiScope.ReadConnectors),
     koaPagination({ isOptional: true }),
     koaGuard({
       response: ssoConnectorWithProviderConfigGuard.array(),
@@ -197,6 +210,7 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
   /* Get a single sign on connector by id */
   router.get(
     `${pathname}/:id`,
+    koaManagementApiPermission(ManagementApiScope.ReadConnectors),
     koaGuard({
       params: z.object({ id: z.string().min(1) }),
       response: ssoConnectorWithProviderConfigGuard,
@@ -329,6 +343,11 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
         await secrets.deleteTokenSetSecretsByEnterpriseSsoConnectorId(id);
       }
 
+      // Enabling signed AuthnRequest requires an active signing key (validated before persisting).
+      await assertActiveSigningKeyForSignAuthnRequest(parsedConfig, async () =>
+        findActiveSigningKeyBySsoConnectorId(id)
+      );
+
       // Check if there's any valid update
       const hasValidUpdate = parsedConfig ?? domains ?? Object.keys(rest).length > 0;
 
@@ -359,7 +378,9 @@ export default function singleSignOnConnectorsRoutes<T extends ManagementApiRout
     }
   );
 
-  // TODO: @simeng Remove this when IdP initiated SAML SSO is ready for production
+  samlSsoConnectorSigningKeyRoutes(...args);
+
+  // TODO: @simeng Remove when IdP initiated SSO is ready for production
   if (EnvSet.values.isDevFeaturesEnabled) {
     ssoConnectorIdpInitiatedAuthConfigRoutes(...args);
   }

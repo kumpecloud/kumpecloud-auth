@@ -11,12 +11,71 @@ const tenants = {
     amember_sync: 'aMember sync',
     subscription: 'Plano e faturação',
     billing_history: 'Histórico de faturação',
+    license: 'Licença',
+  },
+  license: {
+    purchase_title: 'PLANOS SELF-HOSTED',
+    purchase_description:
+      'Os planos Pro e Empresa self-hosted desbloqueiam funcionalidades pagas na sua própria instância, como ocultar a marca Logto, usar a sua própria interface, colaboração na consola e aplicações SAML ilimitadas. Compre um plano para obter a sua chave de licença.',
+    buy_license_button: 'Comprar uma licença',
+    install_title: 'INSTALAR LICENÇA',
+    install_description: 'Cole a chave de licença que recebeu ao comprar um plano self-hosted.',
+    install_button: 'Instalar licença',
+    key_field: 'Chave de licença',
+    key_field_cloud_description:
+      'A chave é verificada na sua instância e enviada para a Logto quando a licença é atualizada. Obtenha uma chave nova no Logto Cloud se a que tem expirou.',
+    key_placeholder: 'Cole aqui a sua chave de licença',
+    installed_toast: 'Licença instalada com sucesso.',
+    details_title: 'LICENÇA',
+    details_description: 'A licença instalada nesta instância e o que concede.',
+    plan_field: 'Plano',
+    environment_field: 'Ambiente',
+    environment_production: 'Produção',
+    environment_non_production: 'Não produção',
+    expires_at_field: 'Expira em',
+    installed_at_field: 'Instalada em',
+    last_refreshed_at_field: 'Última atualização em',
+    grace_ends_at_field: 'O período de tolerância termina em',
+    refresh_expired_description:
+      'A chave de licença expirou em {{expiresAt}}. As funcionalidades licenciadas continuam disponíveis até {{graceEndsAt}} enquanto o Logto tenta atualizá-la.',
+    refresh_refused_description:
+      'A atualização da licença foi recusada porque a licença está {{reason}}. As funcionalidades licenciadas continuam disponíveis até {{graceEndsAt}}.',
+    refusal_reason_canceled: 'cancelada',
+    refusal_reason_unpaid: 'não paga',
+    refusal_reason_expired: 'expirada',
+    refusal_reason_revoked: 'revogada',
+    refusal_reason_unknown: 'indisponível',
+    grace_expired_cloud_description:
+      'O período de tolerância da licença terminou em {{graceEndsAt}}. Esta implementação reverteu para as predefinições do OSS. Obtenha uma nova chave de licença no Logto Cloud e instale-a novamente.',
+    get_fresh_key_button: 'Obter uma nova chave de licença',
+    replace_button: 'Substituir licença',
+    usage_banner_description:
+      'Esta implementação ultrapassa os limites de utilização do seu plano self-hosted:',
+    usage_banner_metric: '{{metric}}: {{value}} (limite {{limit}})',
+    usage_banner_action:
+      'Contacte-nos no prazo de 30 dias para atualizar o plano ou reduzir a utilização.',
+    usage_metric_mau: 'Utilizadores ativos mensais',
+    usage_metric_access_tokens: 'Tokens de acesso mensais',
+    usage_metric_production_deployments: 'Implementações de produção',
+    build_integrity_field: 'Compilação',
+    build_integrity_official: 'Oficial',
+    build_integrity_unofficial: 'Não oficial',
+    build_integrity_modified: 'Modificada',
+    build_integrity_unofficial_description:
+      'Esta implementação não está a executar uma compilação oficial de lançamento do Logto. O suporte do Logto pode não conseguir ajudar em problemas causados por código modificado. Não é permitido adulterar a verificação de licença nos Termos de Subscrição Auto-Alojada.',
+    build_integrity_modified_description:
+      'Alguns ficheiros nesta compilação de lançamento do Logto foram modificados. O suporte do Logto pode não conseguir ajudar em problemas causados por código modificado. Não é permitido adulterar a verificação de licença nos Termos de Subscrição Auto-Alojada.',
+    build_integrity_terms_action: 'Ver termos',
   },
   members: {
     card_title: 'Gira inquilinos com mais segurança com o Logto Cloud',
     card_description:
       'Adicione administradores ou colaboradores ao seu inquilino sem partilhar uma única conta de administrador.',
     card_action: 'Explorar o Logto Cloud',
+    self_hosted_card_title: 'Gira inquilinos com mais segurança com os planos self-hosted',
+    self_hosted_card_description:
+      'Adicione administradores ou colaboradores ao seu inquilino sem partilhar uma única conta de administrador.',
+    self_hosted_card_action: 'Explorar os planos self-hosted',
   },
   settings: {
     title: 'DEFINIÇÕES',
@@ -43,6 +102,16 @@ const tenants = {
     tenant_mfa: 'Autenticação multifator',
     tenant_mfa_description:
       'Exija que os seus membros configurem a autenticação multifator para aceder a este inquilino.',
+    oss_description: 'Gira a forma como os membros acedem à Consola nesta instância.',
+    tenant_mfa_confirm_title: 'Exigir MFA para todos os membros?',
+    tenant_mfa_confirm_description:
+      'Estes membros ainda não configuraram a MFA. Continuam com sessão iniciada e terão de a configurar no próximo início de sessão:',
+    tenant_mfa_confirm_self:
+      'Também ainda não configurou a MFA. Configure-a nas definições da sua conta antes do próximo início de sessão.',
+    tenant_mfa_confirm_button: 'Exigir MFA',
+    tenant_mfa_setup_required:
+      'Este inquilino exige autenticação multifator. Configure-a agora ou ser-lhe-á pedida no próximo início de sessão.',
+    tenant_mfa_setup_action: 'Configurar MFA',
     enterprise_sso: 'Enterprise SSO',
     enterprise_sso_description:
       'Disponível em planos pagos. Contacte-nos para ativar o Enterprise SSO para que todos os membros possam iniciar sessão na consola Logto Cloud usando o fornecedor de identidade da sua organização.',
@@ -98,6 +167,12 @@ const tenants = {
     sync_triggered: 'aMember inbound sync started.',
   },
 
+  view_only: {
+    tag: 'Apenas visualização',
+    notification:
+      'Tem acesso apenas de visualização a este inquilino. Peça a um administrador do inquilino se precisar de fazer alterações.',
+    hidden: 'Oculto para leitores',
+  },
   deletion_card: {
     title: 'ELIMINAR',
     tenant_deletion: 'Eliminar inquilino',

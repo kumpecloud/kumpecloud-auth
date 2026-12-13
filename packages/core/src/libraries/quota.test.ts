@@ -1,6 +1,7 @@
 /* eslint-disable max-lines */
-import { ConnectorType, ReservedPlanId } from '@logto/schemas';
+import { ConnectorType, ReservedPlanId, ossDefaultQuota } from '@logto/schemas';
 import { createMockUtils } from '@logto/shared/esm';
+import { type Nullable } from '@silverhand/essentials';
 
 import { mockSubscriptionData } from '#src/__mocks__/cloud-connection.js';
 
@@ -499,6 +500,139 @@ describe('guardTenantUsageByKey', () => {
       code: 'system_limit.limit_exceeded',
       status: 403,
     });
+  });
+});
+
+const createSelfHostedQuotaLibrary = ({
+  samlApplicationsLimit,
+  idpInitiatedSso = ossDefaultQuota.idpInitiatedSso,
+  usage,
+}: {
+  samlApplicationsLimit: Nullable<number>;
+  idpInitiatedSso?: boolean;
+  usage: number;
+}) => {
+  setEnvFlag('isCloud', false);
+
+  const getSelfComputedUsageByKey = jest.fn().mockResolvedValue(usage);
+  const { tenant, quotaLibrary } = createQuotaLibrary({
+    queriesOverride: { tenantUsage: { getSelfComputedUsageByKey } },
+  });
+  // Stub the license-derived entitlements, keeping the license reader and the database out.
+  jest.spyOn(tenant.subscription, 'getSelfHostedSubscription').mockResolvedValue({
+    planId: ReservedPlanId.Development,
+    currentPeriodStart: new Date().toISOString(),
+    currentPeriodEnd: new Date().toISOString(),
+    isEnterprisePlan: false,
+    status: 'active',
+    quota: { ...ossDefaultQuota, samlApplicationsLimit, idpInitiatedSso },
+    systemLimit: {},
+  });
+
+  return { tenant, quotaLibrary, getSelfComputedUsageByKey };
+};
+
+describe('guardTenantUsageByKey idpInitiatedSsoEnabled outside Cloud', () => {
+  it('allows IdP-initiated SSO under the unlocked OSS default entitlements', async () => {
+    const { quotaLibrary } = createSelfHostedQuotaLibrary({ samlApplicationsLimit: null, usage: 0 });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('idpInitiatedSsoEnabled')
+    ).resolves.not.toThrow();
+    expect(mockGetTenantSubscription).not.toHaveBeenCalled();
+  });
+
+  it('rejects IdP-initiated SSO when the entitlement is disabled', async () => {
+    const { quotaLibrary } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: 3,
+      idpInitiatedSso: false,
+      usage: 0,
+    });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('idpInitiatedSsoEnabled')
+    ).rejects.toMatchObject({
+      code: 'subscription.limit_exceeded',
+      status: 403,
+    });
+  });
+
+  it('allows IdP-initiated SSO with a license that grants it', async () => {
+    const { quotaLibrary } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: 3,
+      idpInitiatedSso: true,
+      usage: 0,
+    });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('idpInitiatedSsoEnabled')
+    ).resolves.not.toThrow();
+    expect(mockGetTenantSubscription).not.toHaveBeenCalled();
+  });
+});
+
+describe('guardTenantUsageByKey samlApplicationsLimit outside Cloud', () => {
+  it('allows SAML applications beyond the former OSS cap under the unlocked default', async () => {
+    const { quotaLibrary, getSelfComputedUsageByKey } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: ossDefaultQuota.samlApplicationsLimit,
+      usage: 3,
+    });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('samlApplicationsLimit')
+    ).resolves.not.toThrow();
+    expect(getSelfComputedUsageByKey).not.toHaveBeenCalled();
+    expect(mockGetTenantSubscription).not.toHaveBeenCalled();
+  });
+
+  it('rejects a SAML application once a finite cap is reached', async () => {
+    const { tenant, quotaLibrary, getSelfComputedUsageByKey } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: 3,
+      usage: 3,
+    });
+
+    await expect(quotaLibrary.guardTenantUsageByKey('samlApplicationsLimit')).rejects.toMatchObject(
+      { code: 'application.saml.reach_oss_limit', status: 403 }
+    );
+    expect(getSelfComputedUsageByKey).toHaveBeenCalledWith(
+      tenant.id,
+      'samlApplicationsLimit',
+      undefined
+    );
+  });
+
+  it('allows a SAML application below the OSS default cap', async () => {
+    const { quotaLibrary } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: ossDefaultQuota.samlApplicationsLimit,
+      usage: 2,
+    });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('samlApplicationsLimit')
+    ).resolves.not.toThrow();
+  });
+
+  it('allows any number of SAML applications with a license that lifts the cap', async () => {
+    const { quotaLibrary, getSelfComputedUsageByKey } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: null,
+      usage: 10,
+    });
+
+    await expect(
+      quotaLibrary.guardTenantUsageByKey('samlApplicationsLimit')
+    ).resolves.not.toThrow();
+    expect(getSelfComputedUsageByKey).not.toHaveBeenCalled();
+  });
+
+  it('keeps every other key unguarded', async () => {
+    const { tenant, quotaLibrary, getSelfComputedUsageByKey } = createSelfHostedQuotaLibrary({
+      samlApplicationsLimit: 0,
+      usage: 10,
+    });
+
+    await expect(quotaLibrary.guardTenantUsageByKey('applicationsLimit')).resolves.not.toThrow();
+    expect(tenant.subscription.getSelfHostedSubscription).not.toHaveBeenCalled();
+    expect(getSelfComputedUsageByKey).not.toHaveBeenCalled();
   });
 });
 

@@ -5,6 +5,7 @@ import { demoConnectorIds, validateConfig } from '@logto/connector-kit';
 import {
   Connectors,
   ConnectorType,
+  ManagementApiScope,
   connectorResponseGuard,
   type JsonObject,
   ProductEvent,
@@ -19,6 +20,7 @@ import RequestError from '#src/errors/RequestError/index.js';
 import { type QuotaLibrary } from '#src/libraries/quota.js';
 import { getForgotPasswordAvailability } from '#src/libraries/sign-in-experience/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import assertThat from '#src/utils/assert-that.js';
 import { buildExtraInfo } from '#src/utils/connectors/extra-information.js';
 import { loadConnectorFactories, transpileLogtoConnector } from '#src/utils/connectors/index.js';
@@ -55,6 +57,7 @@ export default function connectorRoutes<T extends ManagementApiRouter>(
     deleteConnectorById,
     deleteConnectorByIds,
     insertConnector,
+    replaceConnectorsByType,
     updateConnector,
   } = tenant.queries.connectors;
   const { getLogtoConnectorById, getLogtoConnectors, getLogtoConnectorByTargetAndPlatform } =
@@ -172,29 +175,23 @@ export default function connectorRoutes<T extends ManagementApiRouter>(
 
       const insertConnectorId = proposedId ?? generateStandardShortId();
 
-      await insertConnector({
-        id: insertConnectorId,
-        connectorId,
-        ...cleanDeep({ syncProfile, config, metadata, enableTokenStorage }),
-      });
-
       /**
        * We can have only one working email/sms connector:
        * once we insert a new one, old connectors with same type should be deleted.
-       * TODO: should using transaction to ensure the atomicity of the operation. LOG-7260
        */
       if (passwordlessConnector.has(connectorFactory.type)) {
-        const logtoConnectors = await getLogtoConnectors();
-        const conflictingConnectorIds = logtoConnectors
-          .filter(
-            ({ dbEntry: { id }, type }) =>
-              type === connectorFactory.type && id !== insertConnectorId
-          )
-          .map(({ dbEntry: { id } }) => id);
+        const connectorIdsOfSameType = connectorFactories
+          .filter(({ type }) => type === connectorFactory.type)
+          .map(({ metadata: { id } }) => id);
 
-        if (conflictingConnectorIds.length > 0) {
-          await deleteConnectorByIds(conflictingConnectorIds);
-        }
+        await replaceConnectorsByType(
+          {
+            id: insertConnectorId,
+            connectorId,
+            ...cleanDeep({ syncProfile, config, metadata, enableTokenStorage }),
+          },
+          connectorIdsOfSameType
+        );
 
         captureEvent(
           { tenantId: tenant.id, request: ctx.req },
@@ -202,6 +199,12 @@ export default function connectorRoutes<T extends ManagementApiRouter>(
           pickFactoryProperties(connectorFactory)
         );
       } else {
+        await insertConnector({
+          id: insertConnectorId,
+          connectorId,
+          ...cleanDeep({ syncProfile, config, metadata, enableTokenStorage }),
+        });
+
         captureEvent(
           { tenantId: tenant.id, request: ctx.req },
           ProductEvent.SocialConnectorCreated,
@@ -218,6 +221,7 @@ export default function connectorRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/connectors',
+    koaManagementApiPermission(ManagementApiScope.ReadConnectors),
     koaGuard({
       query: object({
         target: string().optional(),
@@ -256,6 +260,7 @@ export default function connectorRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/connectors/:id',
+    koaManagementApiPermission(ManagementApiScope.ReadConnectors),
     koaGuard({
       params: object({ id: string().min(1) }),
       response: connectorResponseGuard,

@@ -25,6 +25,7 @@ import { generateStandardId } from '@logto/shared';
 import { conditional } from '@silverhand/essentials';
 
 import RequestError from '#src/errors/RequestError/index.js';
+import { assertTrustedSiweRedirectUri } from '#src/libraries/verification-helpers/siwe.js';
 import {
   createSocialAuthorizationUrl,
   getConnectorSessionResult,
@@ -35,6 +36,7 @@ import type Queries from '#src/tenants/Queries.js';
 import type TenantContext from '#src/tenants/TenantContext.js';
 import assertThat from '#src/utils/assert-that.js';
 import { type LogtoConnector } from '#src/utils/connectors/types.js';
+import { safeCompare } from '#src/utils/safe-compare.js';
 
 import type { InteractionProfile } from '../../types.js';
 
@@ -127,7 +129,11 @@ export class SocialVerification implements IdentifierVerificationRecord<Verifica
   ) {
     // For the profile API, connector session result is stored in the current verification record directly.
     if (connectorSessionType === 'verificationRecord') {
-      return this.createSocialAuthorizationSession(ctx, { state, redirectUri, scope });
+      return this.createSocialAuthorizationSession(ctx, tenantContext, {
+        state,
+        redirectUri,
+        scope,
+      });
     }
 
     // For the experience API, connector session result is stored in the provider's interactionDetails.
@@ -339,6 +345,8 @@ export class SocialVerification implements IdentifierVerificationRecord<Verifica
 
   /**
    * Find the related user using the social identity's verified email or phone number.
+   *
+   * @throws {RequestError} with 422 if the related user already linked this provider, since linking would replace it.
    */
   private async findRelatedUserBySocialIdentity(): ReturnType<
     typeof socials.findSocialRelatedUser
@@ -349,7 +357,24 @@ export class SocialVerification implements IdentifierVerificationRecord<Verifica
       return null;
     }
 
-    return socials.findSocialRelatedUser(this.socialUserInfo);
+    const relatedUser = await socials.findSocialRelatedUser(this.socialUserInfo);
+
+    if (!relatedUser) {
+      return null;
+    }
+
+    const {
+      metadata: { target },
+    } = await this.getConnectorData();
+
+    const [, user] = relatedUser;
+
+    assertThat(
+      !user.identities[target],
+      new RequestError({ code: 'user.social_provider_already_linked', status: 422 })
+    );
+
+    return relatedUser;
   }
 
   private async getConnectorData(): Promise<LogtoConnector<SocialConnector>> {
@@ -374,11 +399,14 @@ export class SocialVerification implements IdentifierVerificationRecord<Verifica
    */
   private async createSocialAuthorizationSession(
     ctx: WithLogContext,
+    tenantContext: TenantContext,
     { state, redirectUri, scope }: SocialAuthorizationUrlPayload
   ) {
     assertThat(state && redirectUri, 'session.insufficient_info');
 
     const connector = await this.getConnectorData();
+
+    await assertTrustedSiweRedirectUri(tenantContext, connector.metadata.target, redirectUri);
 
     const {
       headers: { 'user-agent': userAgent },
@@ -431,14 +459,16 @@ export class SocialVerification implements IdentifierVerificationRecord<Verifica
     ) {
       if (isExternalGoogleOneTapChecker(connectorData)) {
         assertThat(
-          connectorData[GoogleConnector.oneTapParams.credential] ===
-            ctx.cookies.get(logtoGoogleOneTapCookieKey),
+          safeCompare(
+            connectorData[GoogleConnector.oneTapParams.credential],
+            ctx.cookies.get(logtoGoogleOneTapCookieKey)
+          ),
           'session.google_one_tap.cookie_mismatch'
         );
       } else {
         const csrfToken = connectorData[GoogleConnector.oneTapParams.csrfToken];
         const value = ctx.cookies.get(GoogleConnector.oneTapParams.csrfToken);
-        assertThat(value === csrfToken, 'session.csrf_token_mismatch');
+        assertThat(safeCompare(value, csrfToken), 'session.csrf_token_mismatch');
       }
     }
 

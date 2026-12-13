@@ -2,9 +2,22 @@ import { type TFuncKey } from 'i18next';
 
 import { type LogtoSkuQuota } from '@/types/skus';
 
+type SkuQuotaItemPhraseKey = Exclude<
+  keyof LogtoSkuQuota,
+  // Actions availability, hosted-email caps, and Console SSO quotas belong to their own features,
+  // not the plan quota table.
+  'actionsEnabled' | 'hostedEmailLimit' | 'hostedEmailDailyLimit' | 'consoleSsoConnectorLimit'
+>;
+
+export const isSkuQuotaItemPhraseKey = (key: keyof LogtoSkuQuota): key is SkuQuotaItemPhraseKey =>
+  key !== 'actionsEnabled' &&
+  key !== 'hostedEmailLimit' &&
+  key !== 'hostedEmailDailyLimit' &&
+  key !== 'consoleSsoConnectorLimit';
+
 /* === for new pricing model === */
 export const skuQuotaItemPhrasesMap: Record<
-  keyof LogtoSkuQuota,
+  SkuQuotaItemPhraseKey,
   TFuncKey<'translation', 'admin_console.subscription.quota_item'>
 > = {
   mauLimit: 'mau_limit.name',
@@ -37,7 +50,7 @@ export const skuQuotaItemPhrasesMap: Record<
 };
 
 export const skuQuotaItemUnlimitedPhrasesMap: Record<
-  keyof LogtoSkuQuota,
+  SkuQuotaItemPhraseKey,
   TFuncKey<'translation', 'admin_console.subscription.quota_item'>
 > = {
   mauLimit: 'mau_limit.unlimited',
@@ -70,7 +83,7 @@ export const skuQuotaItemUnlimitedPhrasesMap: Record<
 };
 
 export const skuQuotaItemLimitedPhrasesMap: Record<
-  keyof LogtoSkuQuota,
+  SkuQuotaItemPhraseKey,
   TFuncKey<'translation', 'admin_console.subscription.quota_item'>
 > = {
   mauLimit: 'mau_limit.limited',
@@ -103,7 +116,7 @@ export const skuQuotaItemLimitedPhrasesMap: Record<
 };
 
 export const skuQuotaItemNotEligiblePhrasesMap: Record<
-  keyof LogtoSkuQuota,
+  SkuQuotaItemPhraseKey,
   TFuncKey<'translation', 'admin_console.subscription.quota_item'>
 > = {
   mauLimit: 'mau_limit.not_eligible',

@@ -228,6 +228,8 @@ const application_details = {
     assign_title: 'Assign roles to {{name}}',
     assign_subtitle:
       'Machine-to-machine apps must have machine-to-machine type of roles to access related API resources.',
+    assign_subtitle_with_union:
+      'يجب أن تمتلك التطبيقات من جهاز إلى جهاز أدوارًا من جهاز إلى جهاز للوصول إلى موارد API ذات الصلة. عند تعيين عدة أدوار، يتلقى التطبيق الأذونات المجمعة من جميعها.',
     assign_role_field: 'Assign roles',
     role_search_placeholder: 'Search by role name',
     added_text: '{{value, number}} added',
@@ -296,6 +298,13 @@ const application_details = {
     email_address: 'البريد الإلكتروني',
     email_address_description: 'استخدام البريد الإلكتروني كاسم المعرف',
   },
+  saml_idp_authentication: {
+    always_force_authn: 'تفعيل المصادقة دائمًا',
+    always_force_authn_description:
+      'تطلب من المستخدمين تسجيل الدخول مرة أخرى في كل مرة يصلون فيها إلى هذا التطبيق، حتى لو كان لديهم جلسة Logto.',
+    always_force_authn_tip:
+      'عند التمكين، يطلب Logto من المستخدمين تسجيل الدخول مجددًا لهذا التطبيق. عند التعطيل، يتم إعادة استخدام جلسة Logto الحالية ما لم يطلب مزود الخدمة مصادقة جديدة باستخدام ForceAuthn.',
+  },
   saml_encryption_config: {
     encrypt_assertion: 'تشفير تأكيد SAML',
     encrypt_assertion_description: 'بتفعيل هذا الخيار، سيتم تشفير تأكيد SAML.',
@@ -317,6 +326,9 @@ const application_details = {
     col_logto_claims: 'قيمة Logto',
     col_sp_claims: 'اسم القيمة في تطبيقك',
     add_button: 'أضف آخر.',
+    static_attributes_title: 'السمات الثابتة',
+    static_attributes_description:
+      'أضف سمات ثابتة تُرسل في كل تأكيد SAML، مثل القيم الثابتة التي يتطلبها تطبيقك.',
   },
   concurrent_device_limit,
 };

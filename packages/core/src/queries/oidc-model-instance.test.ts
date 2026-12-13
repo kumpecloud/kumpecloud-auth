@@ -21,12 +21,11 @@ const { createOidcModelInstanceQueries } = await import('./oidc-model-instance.j
 const {
   upsertInstance,
   findPayloadById,
-  findPayloadByPayloadField,
   findPayloadByUid,
   findPayloadByUserCode,
-  consumeInstanceById,
   destroyInstanceById,
   revokeInstanceByGrantId,
+  revokeInstanceByUserId,
   findUserActiveApplicationGrants,
 } = createOidcModelInstanceQueries(pool);
 
@@ -47,6 +46,12 @@ describe('oidc-model-instance query', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    // `clearAllMocks` keeps persistent implementations; reset so a failed test cannot leak one.
+    mockQuery.mockReset();
+    jest.restoreAllMocks();
   });
 
   it('upsertInstance', async () => {
@@ -92,68 +97,13 @@ describe('oidc-model-instance query', () => {
     });
   });
 
-  it('findPayloadByPayloadField - single result', async () => {
-    const uid_key = 'uid';
-    const uid_value = 'foo';
-
-    // Mock a single result
-    mockQuery.mockImplementationOnce(async () => {
-      // Simulate pool.any
-      return createMockQueryResult([{ consumedAt: 10 }]);
-    });
-
-    await expect(
-      findPayloadByPayloadField(instance.modelName, uid_key, uid_value)
-    ).resolves.toEqual({
-      consumed: true,
-    });
-  });
-
-  it('findPayloadByPayloadField - multiple results (should delete and return null)', async () => {
-    const uid_key = 'uid';
-    const uid_value = 'foo';
-
-    // Mock multiple results
-    mockQuery
-      .mockImplementationOnce(async () => {
-        // Simulate pool.any
-        return createMockQueryResult([{ uid: uid_value }, { uid: uid_value }]);
-      })
-      // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async () => {
-        // Simulate delete query
-        return { rowCount: 2 };
-      });
-
-    await expect(
-      findPayloadByPayloadField(instance.modelName, uid_key, uid_value)
-    ).resolves.toBeUndefined();
-
-    expect(mockQuery).toHaveBeenCalledTimes(2);
-  });
-
-  it('findPayloadByPayloadField - no result', async () => {
-    const uid_key = 'uid';
-    const uid_value = 'foo';
-
-    // Mock no result
-    mockQuery.mockImplementationOnce(async () => {
-      // Simulate pool.any
-      return createMockQueryResult([]);
-    });
-
-    await expect(
-      findPayloadByPayloadField(instance.modelName, uid_key, uid_value)
-    ).resolves.toBeUndefined();
-  });
-
-  it('findPayloadByUid should use uid literal jsonb key', async () => {
+  it('findPayloadByUid should use the uid column', async () => {
     const uid = 'foo';
     const expectSql = sql`
       select ${fields.payload}, ${fields.consumedAt}
       from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'uid'=$2
+      and ${fields.payloadUid}=$2
       limit 2
     `;
 
@@ -169,19 +119,19 @@ describe('oidc-model-instance query', () => {
     });
   });
 
-  it('findPayloadByUid - multiple results should delete with uid literal jsonb key', async () => {
+  it('findPayloadByUid - multiple results should delete by the uid column', async () => {
     const uid = 'foo';
     const selectSql = sql`
       select ${fields.payload}, ${fields.consumedAt}
       from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'uid'=$2
+      and ${fields.payloadUid}=$2
       limit 2
     `;
     const deleteSql = sql`
       delete from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'uid'=$2
+      and ${fields.payloadUid}=$2
     `;
 
     mockQuery
@@ -201,13 +151,13 @@ describe('oidc-model-instance query', () => {
     expect(mockQuery).toHaveBeenCalledTimes(2);
   });
 
-  it('findPayloadByUserCode should use userCode literal jsonb key', async () => {
+  it('findPayloadByUserCode should use the user code column', async () => {
     const userCode = 'code';
     const expectSql = sql`
       select ${fields.payload}, ${fields.consumedAt}
       from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'userCode'=$2
+      and ${fields.payloadUserCode}=$2
       limit 2
     `;
 
@@ -223,19 +173,19 @@ describe('oidc-model-instance query', () => {
     });
   });
 
-  it('findPayloadByUserCode - multiple results should delete with userCode literal jsonb key', async () => {
+  it('findPayloadByUserCode - multiple results should delete by the user code column', async () => {
     const userCode = 'code';
     const selectSql = sql`
       select ${fields.payload}, ${fields.consumedAt}
       from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'userCode'=$2
+      and ${fields.payloadUserCode}=$2
       limit 2
     `;
     const deleteSql = sql`
       delete from ${table}
       where ${fields.modelName}=$1
-      and ${fields.payload}->>'userCode'=$2
+      and ${fields.payloadUserCode}=$2
     `;
 
     mockQuery
@@ -255,28 +205,6 @@ describe('oidc-model-instance query', () => {
     expect(mockQuery).toHaveBeenCalledTimes(2);
   });
 
-  it('consumeInstanceById', async () => {
-    jest.useFakeTimers().setSystemTime(100_000);
-
-    const expectSql = sql`
-      update ${table}
-      set ${fields.consumedAt}=to_timestamp($1)
-      where ${fields.modelName}=$2
-      and ${fields.id}=$3
-    `;
-
-    mockQuery.mockImplementationOnce(async (sql, values) => {
-      expectSqlAssert(sql, expectSql.sql);
-      expect(values).toEqual([100, instance.modelName, instance.id]);
-
-      return createMockQueryResult([]);
-    });
-
-    await consumeInstanceById(instance.modelName, instance.id);
-
-    jest.useRealTimers();
-  });
-
   it('destroyInstanceById', async () => {
     const expectSql = sql`
       delete from ${table}
@@ -294,83 +222,74 @@ describe('oidc-model-instance query', () => {
     await destroyInstanceById(instance.modelName, instance.id);
   });
 
-  it('revokeInstanceByGrantId', async () => {
-    const grantId = 'grant';
-    const batchSize = 1000;
+  const revokeBatchSize = 2000;
+  const revokeCases = {
+    revokeInstanceByGrantId: {
+      revoke: async (target: string) => revokeInstanceByGrantId(instance.modelName, target),
+      expectSql: sql`
+        delete from ${table}
+        where ${fields.id} in (
+          select ${fields.id}
+          from ${table}
+          where ${fields.modelName}=$1
+          and ${fields.payloadGrantId}=$2
+          limit $3
+        )
+      `,
+    },
+    revokeInstanceByUserId: {
+      revoke: async (target: string) => revokeInstanceByUserId(instance.modelName, target),
+      expectSql: sql`
+        delete from ${table}
+        where ${fields.id} in (
+          select ${fields.id}
+          from ${table}
+          where ${fields.modelName}=$1
+          and ${fields.payloadAccountId}=$2
+          limit $3
+        )
+      `,
+    },
+  } as const;
 
-    const expectSql = sql`
-      delete from ${table}
-      where ${fields.id} in (
-        select ${fields.id}
-        from ${table}
-        where ${fields.modelName}=$1
-        and ${fields.payload} ? 'grantId'
-        and ${fields.payload}->>'grantId'=$2
-        limit $3
-      )
-    `;
+  it.each([
+    ['revokeInstanceByGrantId', [revokeBatchSize, 0]],
+    // A partial batch must not end the loop — see the early-exit bug closed in #9151.
+    ['revokeInstanceByGrantId', [300, 200, 0]],
+    ['revokeInstanceByUserId', [revokeBatchSize, 0]],
+    ['revokeInstanceByUserId', [300, 200, 0]],
+    ['revokeInstanceByUserId', [revokeBatchSize, undefined]],
+  ] as const)('%s deletes in batches until drained %j', async (method, rowCounts) => {
+    const target = 'target-id';
+    const { revoke, expectSql } = revokeCases[method];
 
-    mockQuery
+    const mockBatch = (rowCount?: number) => {
       // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async (sql, values) => {
+      mockQuery.mockImplementationOnce(async (sql, values) => {
         expectSqlAssert(sql, expectSql.sql);
-        expect(values).toEqual([instance.modelName, grantId, batchSize]);
+        expect(values).toEqual([instance.modelName, target, revokeBatchSize]);
 
-        return { rowCount: 1000 };
-      })
-      // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async (sql, values) => {
-        expectSqlAssert(sql, expectSql.sql);
-        expect(values).toEqual([instance.modelName, grantId, batchSize]);
-
-        return { rowCount: 0 };
+        return { rowCount };
       });
+    };
 
-    await revokeInstanceByGrantId(instance.modelName, grantId);
-    expect(mockQuery).toHaveBeenCalledTimes(2);
+    for (const rowCount of rowCounts) {
+      mockBatch(rowCount);
+    }
+
+    await revoke(target);
+    expect(mockQuery).toHaveBeenCalledTimes(rowCounts.length);
   });
 
-  it('revokeInstanceByGrantId should continue until no rows are deleted', async () => {
-    const grantId = 'grant';
-    const batchSize = 1000;
+  it('revocation logs an error and stops at the max batch count', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation();
+    // @ts-expect-error - mock delete query
+    mockQuery.mockImplementation(async () => ({ rowCount: 1 }));
 
-    const expectSql = sql`
-      delete from ${table}
-      where ${fields.id} in (
-        select ${fields.id}
-        from ${table}
-        where ${fields.modelName}=$1
-        and ${fields.payload} ? 'grantId'
-        and ${fields.payload}->>'grantId'=$2
-        limit $3
-      )
-    `;
+    await revokeInstanceByUserId(instance.modelName, 'target-id');
 
-    mockQuery
-      // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async (sql, values) => {
-        expectSqlAssert(sql, expectSql.sql);
-        expect(values).toEqual([instance.modelName, grantId, batchSize]);
-
-        return { rowCount: 500 };
-      })
-      // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async (sql, values) => {
-        expectSqlAssert(sql, expectSql.sql);
-        expect(values).toEqual([instance.modelName, grantId, batchSize]);
-
-        return { rowCount: 200 };
-      })
-      // @ts-expect-error - mock delete query
-      .mockImplementationOnce(async (sql, values) => {
-        expectSqlAssert(sql, expectSql.sql);
-        expect(values).toEqual([instance.modelName, grantId, batchSize]);
-
-        return { rowCount: 0 };
-      });
-
-    await revokeInstanceByGrantId(instance.modelName, grantId);
-    expect(mockQuery).toHaveBeenCalledTimes(3);
+    expect(mockQuery).toHaveBeenCalledTimes(1000);
+    expect(error).toHaveBeenCalledTimes(1);
   });
 
   it('findUserActiveApplicationGrants with thirdparty', async () => {
@@ -385,7 +304,7 @@ describe('oidc-model-instance query', () => {
       inner join ${applicationTable} as "application"
         on "oidc_model_instance"."payload"->>'clientId'="application"."id"
       where "oidc_model_instance"."model_name"='Grant'
-        and "oidc_model_instance"."payload"->>'accountId'=${userId}
+        and "oidc_model_instance"."payload_account_id"=${userId}
         and "application"."is_third_party"=${true}
         and "oidc_model_instance"."expires_at" > to_timestamp($3)
     `;
@@ -425,7 +344,7 @@ describe('oidc-model-instance query', () => {
       inner join ${applicationTable} as "application"
         on "oidc_model_instance"."payload"->>'clientId'="application"."id"
       where "oidc_model_instance"."model_name"='Grant'
-        and "oidc_model_instance"."payload"->>'accountId'=${userId}
+        and "oidc_model_instance"."payload_account_id"=${userId}
         and "application"."is_third_party"=${false}
         and "oidc_model_instance"."expires_at" > to_timestamp($3)
     `;
@@ -452,7 +371,7 @@ describe('oidc-model-instance query', () => {
       inner join ${applicationTable} as "application"
         on "oidc_model_instance"."payload"->>'clientId'="application"."id"
       where "oidc_model_instance"."model_name"='Grant'
-        and "oidc_model_instance"."payload"->>'accountId'=${userId}
+        and "oidc_model_instance"."payload_account_id"=${userId}
         and "oidc_model_instance"."expires_at" > to_timestamp($2)
     `;
 

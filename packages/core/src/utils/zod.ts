@@ -1,5 +1,10 @@
 import { languages, languageTagGuard } from '@logto/language-kit';
-import { jsonGuard, jsonObjectGuard, translationGuard } from '@logto/schemas';
+import {
+  jsonGuard,
+  jsonObjectGuard,
+  translationGuard,
+  unwrapClassifiedSchema,
+} from '@logto/schemas';
 import type { ValuesOf } from '@silverhand/essentials';
 import { conditional, deduplicate } from '@silverhand/essentials';
 import type { OpenAPIV3 } from 'openapi-types';
@@ -22,6 +27,7 @@ import {
   ZodUnknown,
   ZodDefault,
   ZodIntersection,
+  ZodUndefined,
 } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
@@ -146,8 +152,10 @@ const zodLiteralToSwagger = (zodLiteral: ZodLiteral<unknown>): OpenAPIV3.SchemaO
 // Too many zod types :-)
 // eslint-disable-next-line complexity
 export const zodTypeToSwagger = (
-  config: unknown
+  schema: unknown
 ): OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject => {
+  const config = unwrapClassifiedSchema(schema);
+
   if (config === jsonObjectGuard) {
     return {
       type: 'object',
@@ -272,9 +280,11 @@ export const zodTypeToSwagger = (
   }
 
   if (config instanceof ZodObject) {
-    // Type from Zod is any
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    const entries = Object.entries(config.shape);
+    // Undefined-only properties cannot appear in JSON payloads.
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- ZodObject exposes its shape as any.
+    const entries = Object.entries(config.shape).filter(
+      ([, value]) => !(value instanceof ZodUndefined)
+    );
     const required = entries
       .filter(([, value]) => !(value instanceof ZodOptional))
       .map(([key]) => key);

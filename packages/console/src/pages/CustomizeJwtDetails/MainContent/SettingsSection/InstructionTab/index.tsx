@@ -25,6 +25,7 @@ import {
   jwtCustomizerGrantContextTypeDefinition,
   jwtCustomizerUserInteractionContextTypeDefinition,
   jwtCustomizerApplicationContextTypeDefinition,
+  jwtCustomizerOrganizationContextTypeDefinition,
 } from '@/pages/CustomizeJwtDetails/utils/type-definitions';
 
 import tabContentStyles from '../index.module.scss';
@@ -153,6 +154,24 @@ function InstructionTab({ isActive, section, action }: Props) {
               options={typeDefinitionCodeEditorOptions}
             />
           </GuideCard>
+          {tokenType === LogtoJwtTokenKeyType.AccessToken && (
+            <GuideCard
+              name={CardType.OrganizationData}
+              isExpanded={expendCard === CardType.OrganizationData}
+              setExpanded={(expand) => {
+                setExpendCard(expand ? CardType.OrganizationData : undefined);
+              }}
+            >
+              <Editor
+                language="typescript"
+                className={styles.sampleCode}
+                value={`declare ${jwtCustomizerOrganizationContextTypeDefinition}`}
+                height="200px"
+                theme="logto-dark"
+                options={typeDefinitionCodeEditorOptions}
+              />
+            </GuideCard>
+          )}
           <GuideCard
             name={CardType.FetchExternalData}
             isExpanded={expendCard === CardType.FetchExternalData}
@@ -248,6 +267,11 @@ function InstructionTab({ isActive, section, action }: Props) {
       )}
       {isDataSourceSection && (
         <div className={tabContentStyles.description}>{t('jwt_claims.jwt_claims_description')}</div>
+      )}
+      {isDataSourceSection && tokenType === LogtoJwtTokenKeyType.AccessToken && (
+        <div className={tabContentStyles.description}>
+          {t('jwt_claims.reserved_claims_description')}
+        </div>
       )}
     </div>
   );

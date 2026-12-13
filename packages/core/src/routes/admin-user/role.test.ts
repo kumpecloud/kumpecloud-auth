@@ -19,8 +19,15 @@ await mockIdGenerators();
 const users = { findUserById: jest.fn() };
 
 const roles = {
-  findRolesByRoleIds: jest.fn(),
-  findRoleById: jest.fn(),
+  findRolesByRoleIds: jest.fn(async (roleIds: string[]) =>
+    [mockAdminUserRole, mockAdminUserRole2, mockAdminUserRole3].filter(({ id }) =>
+      roleIds.includes(id)
+    )
+  ),
+  findRoleById: jest.fn(async (roleId: string) =>
+    [mockAdminUserRole, mockAdminUserRole2, mockAdminUserRole3].find(({ id }) => id === roleId) ??
+    mockAdminUserRole
+  ),
   countRoles: jest.fn(async () => ({ count: 1 })),
   findRoles: jest.fn(async () => [mockAdminUserRole]),
 };

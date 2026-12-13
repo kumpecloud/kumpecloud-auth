@@ -213,6 +213,14 @@ export enum OrganizationRequiredMfaPolicy {
   Mandatory = 'Mandatory',
 }
 
+/** Which users count as enrolled in the email and phone verification code MFA factors. */
+export enum MfaVerificationCodeEnrollment {
+  /** Every user with a primary email / phone, i.e. the behavior before enrollment was stored. */
+  Implicit = 'Implicit',
+  /** Only users with a stored email / phone MFA verification record and the primary identifier. */
+  Explicit = 'Explicit',
+}
+
 export type Mfa = {
   /** Enabled MFA factors */
   factors: MfaFactor[];
@@ -235,12 +243,32 @@ export type Mfa = {
    * when request for an organization access_token if the user has not set up MFA.
    */
   organizationRequiredMfaPolicy?: OrganizationRequiredMfaPolicy;
+  /**
+   * If the suggestion to add another MFA factor should be skipped.
+   *
+   * @remarks
+   * By default, a user whose only MFA factor is the email, phone number, or passkey they can also
+   * sign in with is suggested to add another factor during sign-up or sign-in.
+   *
+   * Setting this to `true` will bypass that suggestion. Required MFA set-up is not affected.
+   */
+  skipAdditionalBindingSuggestion?: boolean;
+  /**
+   * Which users count as enrolled in the email and phone verification code factors.
+   *
+   * @remarks
+   * Absent means {@link MfaVerificationCodeEnrollment.Implicit}, so existing sign-in experiences
+   * keep their behavior.
+   */
+  verificationCodeEnrollment?: MfaVerificationCodeEnrollment;
 };
 
 export const mfaGuard = z.object({
   factors: mfaFactorsGuard,
   policy: z.nativeEnum(MfaPolicy),
   organizationRequiredMfaPolicy: z.nativeEnum(OrganizationRequiredMfaPolicy).optional(),
+  skipAdditionalBindingSuggestion: z.boolean().optional(),
+  verificationCodeEnrollment: z.nativeEnum(MfaVerificationCodeEnrollment).optional(),
 }) satisfies ToZodObject<Mfa>;
 
 /**
@@ -270,12 +298,42 @@ export const adaptiveMfaGuard = z.object({
   enabled: z.boolean().optional(),
 }) satisfies ToZodObject<AdaptiveMfa>;
 
+/** Stored tenant-level overrides for MFA trusted-device credentials. */
+export type TrustedDevicePolicy = {
+  enabled?: boolean;
+  durationDays?: number;
+};
+
+/** Default trusted-device policy for newly created sign-in experiences. */
+export const defaultTrustedDevicePolicy = Object.freeze({
+  enabled: false,
+  durationDays: 30,
+}) satisfies Required<TrustedDevicePolicy>;
+
+export const trustedDevicePolicyGuard = z.object({
+  enabled: z.boolean().optional(),
+  durationDays: z.number().int().min(1).max(365).optional(),
+}) satisfies ToZodObject<TrustedDevicePolicy>;
+
 export const customUiAssetsGuard = z.object({
   id: z.string(),
   createdAt: z.number(),
 });
 
 export type CustomUiAssets = z.infer<typeof customUiAssetsGuard>;
+
+/** The `Cross-Origin-Opener-Policy` values a tenant can set for its custom sign-in UI. */
+export enum CrossOriginOpenerPolicy {
+  /**
+   * Sends no header, so a sign-in page opened as a popup from a cross-origin app keeps its
+   * `window.opener`.
+   */
+  UnsafeNone = 'unsafe-none',
+  SameOriginAllowPopups = 'same-origin-allow-popups',
+  SameOrigin = 'same-origin',
+}
+
+export const crossOriginOpenerPolicyGuard = z.nativeEnum(CrossOriginOpenerPolicy);
 
 export const captchaPolicyGuard = z.object({
   enabled: z.boolean().optional(),
@@ -327,13 +385,25 @@ export type EmailBlocklistPolicy = {
   blockDisposableAddresses?: boolean;
   blockSubaddressing?: boolean;
   /**
-   * Custom blocklist of email addresses or domains.
+   * Custom allowlist of email addresses, domains, or wildcard email address patterns.
+   *
+   * The matching semantics are the same as {@link customBlocklist}.
+   */
+  customAllowlist?: string[];
+  /**
+   * Custom blocklist of email addresses, domains, or wildcard email address patterns.
    *
    * @example
    * Email address: abc@xyx.com
    *
    * @example
    * Domain name: @xyz.com
+   *
+   * @example
+   * Wildcard email address pattern: foo*@example.com
+   *
+   * @example
+   * Wildcard domain pattern: @*.example.com
    */
   customBlocklist?: string[];
 };
@@ -341,6 +411,7 @@ export type EmailBlocklistPolicy = {
 export const emailBlocklistPolicyGuard = z.object({
   blockDisposableAddresses: z.boolean().optional(),
   blockSubaddressing: z.boolean().optional(),
+  customAllowlist: z.string().array().optional(),
   customBlocklist: z.string().array().optional(),
 }) satisfies ToZodObject<EmailBlocklistPolicy>;
 

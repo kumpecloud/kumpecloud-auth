@@ -40,6 +40,18 @@ const createUser = () => ({
   username: 'jane',
   primaryEmail: 'jane@example.com',
   customData: {} as Record<string, unknown>,
+  profile: {
+    givenName: 'Jane',
+    familyName: 'Doe',
+    birthdate: '1990-01-01',
+    address: {
+      streetAddress: '123 Main St',
+      locality: 'Springfield',
+      region: 'IL',
+      postalCode: '62701',
+      country: 'US',
+    },
+  },
 });
 
 describe('pushLogtoUserToAMember', () => {
@@ -80,7 +92,7 @@ describe('pushLogtoUserToAMember', () => {
     const user = {
       ...createUser(),
       customData: {
-        amember: { userId: 88, lastOutboundPushAt: Date.now() - 60_000 },
+        amember: { userId: 88, lastOutboundPushAt: Date.now() - 180_000 },
       },
     };
     const updateUserCustomData = vi.fn().mockResolvedValue(undefined);
@@ -138,7 +150,7 @@ describe('pushLogtoPasswordToAMember', () => {
     const user = {
       ...createUser(),
       customData: {
-        amember: { userId: 88, lastOutboundPushAt: Date.now() - 60_000 },
+        amember: { userId: 88, lastOutboundPushAt: Date.now() - 180_000 },
       },
     };
     const updateUserCustomData = vi.fn().mockResolvedValue(undefined);

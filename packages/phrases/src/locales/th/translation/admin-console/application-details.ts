@@ -225,6 +225,8 @@ const application_details = {
     assign_title: 'กำหนดบทบาทให้กับ {{name}}',
     assign_subtitle:
       'แอป machine-to-machine ต้องมีบทบาทที่เหมาะสมเพื่อเข้าใช้งาน API ที่เกี่ยวข้อง',
+    assign_subtitle_with_union:
+      'แอปแบบเครื่องต่อเครื่องต้องมีบทบาทแบบเครื่องต่อเครื่องเพื่อเข้าถึงทรัพยากร API ที่เกี่ยวข้อง เมื่อกำหนดหลายบทบาท แอปจะได้รับสิทธิ์รวมจากทุกบทบาท',
     assign_role_field: 'กำหนดบทบาท',
     role_search_placeholder: 'ค้นหาด้วยชื่อบทบาท',
     added_text: 'เพิ่มแล้ว {{value, number}}',
@@ -294,6 +296,13 @@ const application_details = {
     email_address: 'อีเมล',
     email_address_description: 'ใช้อีเมลเป็น Name ID',
   },
+  saml_idp_authentication: {
+    always_force_authn: 'บังคับการตรวจสอบตัวตนเสมอ',
+    always_force_authn_description:
+      'บังคับให้ผู้ใช้ลงชื่อเข้าใช้อีกครั้งทุกครั้งที่เข้าใช้แอปพลิเคชันนี้ แม้ว่าจะมีเซสชัน Logto อยู่แล้วก็ตาม',
+    always_force_authn_tip:
+      'เมื่อเปิดใช้งาน Logto จะบังคับให้ผู้ใช้ลงชื่อเข้าใช้อีกครั้งสำหรับแอปพลิเคชันนี้เสมอ เมื่อปิดใช้งาน จะใช้เซสชัน Logto ที่มีอยู่เว้นแต่ผู้ให้บริการต้องการการตรวจสอบตัวตนใหม่ด้วย ForceAuthn.',
+  },
   saml_encryption_config: {
     encrypt_assertion: 'เข้ารหัส SAML assertion',
     encrypt_assertion_description: 'เมื่อเปิดใช้งาน SAML assertion จะถูกเข้ารหัส',
@@ -316,6 +325,9 @@ const application_details = {
     col_logto_claims: 'ค่าของ Logto',
     col_sp_claims: 'ชื่อค่าของแอปของคุณ',
     add_button: 'เพิ่มอีกหนึ่งรายการ',
+    static_attributes_title: 'คุณสมบัติแบบคงที่',
+    static_attributes_description:
+      'เพิ่มคุณสมบัติแบบคงที่ที่ส่งไปในทุก SAML assertion เช่น ค่าคงที่ที่แอปพลิเคชันของคุณต้องการ',
   },
   concurrent_device_limit,
 };

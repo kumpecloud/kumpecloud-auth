@@ -8,6 +8,7 @@ import Delete from '@/assets/icons/delete.svg?react';
 import FileIconDark from '@/assets/icons/file-icon-dark.svg?react';
 import FileIcon from '@/assets/icons/file-icon.svg?react';
 import UploaderIcon from '@/assets/icons/upload.svg?react';
+import { useReadOnlyField } from '@/contexts/ReadOnlyFieldScope';
 import Button from '@/ds-components/Button';
 import IconButton from '@/ds-components/IconButton';
 import useTheme from '@/hooks/use-theme';
@@ -29,10 +30,12 @@ export type Props = {
   };
   readonly fieldError?: FieldError;
   readonly setError: (error: FieldError) => void;
+  readonly clearError: () => void;
 };
 
-function FileReader({ onChange, value, attributes, fieldError, setError }: Props) {
+function FileReader({ onChange, value, attributes, fieldError, setError, clearError }: Props) {
   const theme = useTheme();
+  const isReadOnlyField = useReadOnlyField();
 
   const { accept, buttonTitle, defaultFilename, defaultFileMimeType } = attributes;
 
@@ -58,13 +61,15 @@ function FileReader({ onChange, value, attributes, fieldError, setError }: Props
       }
 
       const fileContent = await acceptedFile.text();
+      clearError();
       onChange(fileContent);
     },
-    [onChange, setError]
+    [onChange, setError, clearError]
   );
 
   const handleRemove = () => {
-    onChange(undefined);
+    // A React Hook Form `Controller` value falls back to its previous value when set to `undefined`.
+    onChange('');
   };
 
   const { getRootProps, getInputProps } = useDropzone({
@@ -74,6 +79,7 @@ function FileReader({ onChange, value, attributes, fieldError, setError }: Props
     maxSize: fileSizeLimit,
     multiple: false, // Upload only one file at a time.
     accept,
+    disabled: isReadOnlyField,
   });
 
   return (
@@ -88,24 +94,29 @@ function FileReader({ onChange, value, attributes, fieldError, setError }: Props
               calculateFileSize(value, defaultFilename, defaultFileMimeType) / 1024
             ).toFixed(2)} KB`}</span>
           </div>
-          <IconButton
-            className={styles.delete}
-            onClick={() => {
-              handleRemove();
-            }}
-          >
-            <Delete className={styles.icon} />
-          </IconButton>
+          {!isReadOnlyField && (
+            <IconButton
+              className={styles.delete}
+              onClick={() => {
+                handleRemove();
+              }}
+            >
+              <Delete className={styles.icon} />
+            </IconButton>
+          )}
         </div>
       ) : (
-        <>
-          <div {...getRootProps()}>
-            <Button icon={<UploaderIcon />} title={buttonTitle} size="large" />
-            <input {...getInputProps({ className: styles.fileInput })} />
-          </div>
-          {Boolean(fieldError) && <div className={styles.error}>{fieldError?.message}</div>}
-        </>
+        <div {...getRootProps()}>
+          <Button
+            icon={<UploaderIcon />}
+            title={buttonTitle}
+            size="large"
+            disabled={isReadOnlyField}
+          />
+          <input {...getInputProps({ className: styles.fileInput })} />
+        </div>
       )}
+      {Boolean(fieldError) && <div className={styles.error}>{fieldError?.message}</div>}
     </div>
   );
 }

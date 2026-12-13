@@ -3,6 +3,7 @@ import {
   InteractionHookEvent,
   LogResult,
   hook,
+  hookEvents,
   type CreateHook,
   type Hook,
   type HookConfig,
@@ -11,6 +12,7 @@ import {
 } from '@logto/schemas';
 import { pickDefault } from '@logto/shared/esm';
 import { subDays } from 'date-fns';
+import Router from 'koa-router';
 
 import {
   mockCreatedAtForHook,
@@ -19,26 +21,33 @@ import {
   mockNanoIdForHook,
   mockTenantIdForHook,
 } from '#src/__mocks__/hook.js';
+import RequestError from '#src/errors/RequestError/index.js';
 import { createMockQuotaLibrary } from '#src/test-utils/quota.js';
 import { MockTenant } from '#src/test-utils/tenant.js';
 import { createRequester } from '#src/utils/test-utils.js';
 
+import { buildRouterObjects } from './swagger/utils/operation.js';
+import { type ManagementApiRouter } from './types.js';
+
 const { jest } = import.meta;
+
+const findAllHooks = jest.fn(async (): Promise<Hook[]> => mockHookList);
+const findHookById = jest.fn(async (id: string): Promise<Hook> => {
+  const hook = mockHookList.find((hook) => hook.id === id);
+  if (!hook) {
+    throw new Error('Not found');
+  }
+  return hook;
+});
 
 const hooks = {
   getTotalNumberOfHooks: async (): Promise<{ count: number }> => ({ count: mockHookList.length }),
-  findAllHooks: async (): Promise<Hook[]> => mockHookList,
+  findAllHooks,
   insertHook: async (data: CreateHook): Promise<Hook> => ({
     ...mockHook,
     ...data,
   }),
-  findHookById: async (id: string): Promise<Hook> => {
-    const hook = mockHookList.find((hook) => hook.id === id);
-    if (!hook) {
-      throw new Error('Not found');
-    }
-    return hook;
-  },
+  findHookById,
   updateHookById: async (id: string, data: Partial<CreateHook>): Promise<Hook> => {
     const targetHook = mockHookList.find((hook) => hook.id === id) ?? mockHook;
     return {
@@ -55,6 +64,9 @@ const mockLog: Log = {
   key: 'a',
   payload: { key: 'a', result: LogResult.Success },
   createdAt: 123,
+  payloadUserId: 'user',
+  payloadApplicationId: 'application',
+  payloadHookId: 'hook',
 };
 
 const mockExecutionStats = {
@@ -78,9 +90,10 @@ const mockQueries = {
 };
 
 const triggerTestHook = jest.fn();
+const redeliverHookLog = jest.fn();
 
 const mockLibraries = {
-  hooks: { triggerTestHook },
+  hooks: { triggerTestHook, redeliverHookLog },
   quota: createMockQuotaLibrary(),
 };
 
@@ -135,6 +148,14 @@ describe('hook routes', () => {
     });
   });
 
+  it('GET /hooks/:id/recent-logs should omit the tenant id and the lookup columns', async () => {
+    const response = await hookRequest.get('/hooks/foo/recent-logs');
+
+    expect(response.body).toEqual([
+      { id: mockLog.id, key: mockLog.key, payload: mockLog.payload, createdAt: mockLog.createdAt },
+    ]);
+  });
+
   it('GET /hooks/:id/recent-logs should call countLogs and findLogs with correct parameters', async () => {
     jest.useFakeTimers().setSystemTime(100_000);
 
@@ -143,7 +164,7 @@ describe('hook routes', () => {
     const page = 1;
     const pageSize = 5;
 
-    const startTime = subDays(new Date(100_000), 1).getTime();
+    const startTime = subDays(new Date(100_000), 2).getTime();
 
     await hookRequest.get(
       `/hooks/${hookId}/recent-logs?logKey=${logKey}&page=${page}&page_size=${pageSize}`
@@ -194,7 +215,7 @@ describe('hook routes', () => {
 
   describe('GET /hooks/:id/recent-logs start_time / end_time params', () => {
     const now = 100_000_000;
-    const internalFloor = subDays(new Date(now), 1).getTime();
+    const twoDayFloor = subDays(new Date(now), 2).getTime();
 
     beforeEach(() => {
       jest.useFakeTimers().setSystemTime(now);
@@ -204,21 +225,51 @@ describe('hook routes', () => {
       jest.useRealTimers();
     });
 
-    it('uses the 24h default when no time params are supplied', async () => {
+    it('uses the 48h default when no time params are supplied', async () => {
       await hookRequest.get(`/hooks/foo/recent-logs`);
       expect(countLogs).toHaveBeenCalledWith(
         expect.objectContaining({
-          startTime: internalFloor,
+          startTime: twoDayFloor,
           endTime: undefined,
         }),
         expect.any(Object)
       );
     });
 
-    it('skips the 24h default and honors start_time as-is', async () => {
-      // 48 hours ago — older than the default 24h, but the user's value wins
+    it('keeps the 48h default when start_time is blank', async () => {
+      await hookRequest.get(`/hooks/foo/recent-logs?start_time=`);
+      expect(countLogs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startTime: twoDayFloor,
+          endTime: undefined,
+        }),
+        expect.any(Object)
+      );
+    });
+
+    it('accepts a fractional start_time', async () => {
+      const userStart = now - 60 * 60 * 1000 + 0.5;
+      const response = await hookRequest.get(`/hooks/foo/recent-logs?start_time=${userStart}`);
+
+      expect(response.status).toEqual(200);
+      expect(countLogs).toHaveBeenCalledWith(
+        expect.objectContaining({ startTime: userStart }),
+        expect.any(Object)
+      );
+    });
+
+    it.each(['-210866803200001', '9224318016000000'])(
+      'returns 400 when start_time is outside the PostgreSQL timestamp range (%s)',
+      async (value) => {
+        const response = await hookRequest.get(`/hooks/foo/recent-logs?start_time=${value}`);
+        expect(response.status).toEqual(400);
+      }
+    );
+
+    it('skips the 48h default and honors start_time as-is', async () => {
+      // 72 hours ago — older than the default 48h, but the user's value wins
       // because they supplied an explicit window.
-      const userStart = now - 48 * 60 * 60 * 1000;
+      const userStart = now - 72 * 60 * 60 * 1000;
       await hookRequest.get(`/hooks/foo/recent-logs?start_time=${userStart}`);
       expect(countLogs).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -229,7 +280,7 @@ describe('hook routes', () => {
       );
     });
 
-    it('skips the 24h default when only end_time is supplied', async () => {
+    it('skips the 48h default when only end_time is supplied', async () => {
       const userEnd = now - 60_000;
       await hookRequest.get(`/hooks/foo/recent-logs?end_time=${userEnd}`);
       expect(countLogs).toHaveBeenCalledWith(
@@ -254,16 +305,58 @@ describe('hook routes', () => {
       );
     });
 
-    it('returns 400 when start_time >= end_time', async () => {
+    it('returns 400 when start_time > end_time', async () => {
       const response = await hookRequest.get(
         `/hooks/foo/recent-logs?start_time=2000&end_time=1000`
       );
       expect(response.status).toEqual(400);
     });
 
+    it('succeeds when start_time equals end_time (inclusive bounds)', async () => {
+      const response = await hookRequest.get(
+        `/hooks/foo/recent-logs?start_time=1000&end_time=1000`
+      );
+      expect(response.status).toEqual(200);
+    });
+
     it('returns 400 when start_time is not a finite number', async () => {
       const response = await hookRequest.get(`/hooks/foo/recent-logs?start_time=oops`);
       expect(response.status).toEqual(400);
+    });
+  });
+
+  describe('POST /hooks/:id/recent-logs/:logId/redeliver', () => {
+    it('returns 202 with the new logId', async () => {
+      redeliverHookLog.mockResolvedValueOnce({ logId: 'new-log-id' });
+
+      const response = await hookRequest.post('/hooks/hook-1/recent-logs/log-1/redeliver');
+
+      expect(response.status).toEqual(202);
+      expect(response.body).toEqual({ logId: 'new-log-id' });
+      expect(redeliverHookLog).toHaveBeenCalledWith('hook-1', 'log-1');
+    });
+
+    it('propagates 409, 422, and 429 errors from redeliverHookLog', async () => {
+      redeliverHookLog.mockRejectedValueOnce(
+        new RequestError({ code: 'hook.redelivery_in_progress', status: 409 })
+      );
+      await expect(
+        hookRequest.post('/hooks/hook-1/recent-logs/log-1/redeliver')
+      ).resolves.toHaveProperty('status', 409);
+
+      redeliverHookLog.mockRejectedValueOnce(
+        new RequestError({ code: 'hook.disabled', status: 422 })
+      );
+      await expect(
+        hookRequest.post('/hooks/hook-1/recent-logs/log-1/redeliver')
+      ).resolves.toHaveProperty('status', 422);
+
+      redeliverHookLog.mockRejectedValueOnce(
+        new RequestError({ code: 'request.rate_limited', status: 429 })
+      );
+      await expect(
+        hookRequest.post('/hooks/hook-1/recent-logs/log-1/redeliver')
+      ).resolves.toHaveProperty('status', 429);
     });
   });
 
@@ -328,6 +421,104 @@ describe('hook routes', () => {
       events: payload.events,
       config: payload.config,
     });
+  });
+
+  it('allows trusted-device webhook events', async () => {
+    const response = await hookRequest.post('/hooks').send({
+      name: 'trustedDeviceHook',
+      events: ['TrustedDevice.Created', 'TrustedDevice.Deleted'],
+      config: { url: 'https://example.com' },
+    });
+
+    expect(response.status).toEqual(201);
+    expect(response.body.events).toEqual(['TrustedDevice.Created', 'TrustedDevice.Deleted']);
+  });
+
+  it('describes all hook events in OpenAPI request and response schemas', () => {
+    const router: ManagementApiRouter = new Router();
+
+    hookRoutes(router, tenantContext);
+
+    const routeObjects = buildRouterObjects([router]);
+    const getRequestBody = (method: string, path: string) =>
+      routeObjects.find((route) => route.method === method && route.path === path)?.operation
+        .requestBody;
+    const getResponses = (method: string, path: string) =>
+      routeObjects.find((route) => route.method === method && route.path === path)?.operation
+        .responses;
+    const expectedEventSchema = {
+      type: 'string',
+      enum: hookEvents,
+    };
+    const expectedEventsSchema = {
+      type: 'array',
+      items: expectedEventSchema,
+    };
+    const expectedResponseProperties = {
+      event: { ...expectedEventSchema, nullable: true },
+      events: expectedEventsSchema,
+    };
+
+    expect(getRequestBody('post', '/api/hooks')).toMatchObject({
+      content: {
+        'application/json': {
+          schema: {
+            properties: {
+              event: expectedEventSchema,
+              events: expectedEventsSchema,
+            },
+          },
+        },
+      },
+    });
+    expect(getRequestBody('post', '/api/hooks/{id}/test')).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { properties: { events: expectedEventsSchema } },
+        },
+      },
+    });
+    expect(getRequestBody('patch', '/api/hooks/{id}')).toMatchObject({
+      content: {
+        'application/json': {
+          schema: {
+            properties: {
+              event: { ...expectedEventSchema, nullable: true },
+              events: expectedEventsSchema,
+            },
+          },
+        },
+      },
+    });
+
+    expect(getResponses('get', '/api/hooks')).toMatchObject({
+      200: {
+        content: {
+          'application/json': {
+            schema: {
+              type: 'array',
+              items: { properties: expectedResponseProperties },
+            },
+          },
+        },
+      },
+    });
+    for (const [method, path, status] of [
+      ['get', '/api/hooks/{id}', 200],
+      ['post', '/api/hooks', 201],
+      ['patch', '/api/hooks/{id}', 200],
+      ['patch', '/api/hooks/{id}/signing-key', 200],
+    ] as const) {
+      expect(getResponses(method, path)).toMatchObject({
+        [status]: {
+          content: {
+            'application/json': {
+              schema: { properties: expectedResponseProperties },
+            },
+          },
+        },
+      });
+    }
   });
 
   it('POST /hooks should fail when no events are provided', async () => {

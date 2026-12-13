@@ -11,6 +11,12 @@ import {
 } from '../foundations/index.js';
 import { type ToZodObject } from '../utils/zod.js';
 
+import {
+  LogtoAcr,
+  requestedAuthenticationContextGuard,
+  type RequestedAuthenticationContext,
+} from './authentication-context.js';
+import { InteractionEvent } from './interaction-event.js';
 import type {
   EmailVerificationCodePayload,
   PhoneVerificationCodePayload,
@@ -19,16 +25,9 @@ import {
   emailVerificationCodePayloadGuard,
   phoneVerificationCodePayloadGuard,
 } from './verification-code.js';
+import { VerificationType } from './verification-records/verification-type.js';
 
-/**
- * User interaction events defined in Logto RFC 0004.
- * @see {@link https://github.com/logto-io/rfcs | Logto RFCs} for more information.
- */
-export enum InteractionEvent {
-  SignIn = 'SignIn',
-  Register = 'Register',
-  ForgotPassword = 'ForgotPassword',
-}
+export { eventGuard, InteractionEvent } from './interaction-event.js';
 
 export type VerificationIdentifier = {
   type: SignInIdentifier | AdditionalIdentifier;
@@ -65,13 +64,38 @@ export type VerificationCodeIdentifier<
 export const verificationCodeIdentifierGuard = z.discriminatedUnion('type', [
   z.object({
     type: z.literal(SignInIdentifier.Email),
-    value: z.string().regex(emailRegEx),
+    // `.max(256)` caps the input length as defense-in-depth for downstream email processing
+    // (a valid address is at most 254 chars per RFC 5321).
+    value: z.string().max(256).regex(emailRegEx),
   }),
   z.object({
     type: z.literal(SignInIdentifier.Phone),
     value: z.string().regex(phoneRegEx),
   }),
 ]) satisfies z.ZodType<VerificationCodeIdentifier>;
+
+/**
+ * The subject-bound verification code identifier: the type alone. Accepted once the interaction
+ * carries a subject; core fills the value from that user's primary email / phone. A present
+ * `value` is rejected so a malformed full identifier is never mistaken for this shape.
+ */
+export type SubjectVerificationCodeIdentifier = {
+  type: VerificationCodeSignInIdentifier;
+  value?: undefined;
+};
+export const subjectVerificationCodeIdentifierGuard = z.object({
+  type: z.enum([SignInIdentifier.Email, SignInIdentifier.Phone]),
+  value: z.undefined(),
+}) satisfies ToZodObject<SubjectVerificationCodeIdentifier>;
+
+/** The full identifier, or the subject-bound shape. */
+export type VerificationCodeIdentifierPayload =
+  | VerificationCodeIdentifier
+  | SubjectVerificationCodeIdentifier;
+export const verificationCodeIdentifierPayloadGuard = z.union([
+  verificationCodeIdentifierGuard,
+  subjectVerificationCodeIdentifierGuard,
+]) satisfies z.ZodType<VerificationCodeIdentifierPayload>;
 
 // REMARK: API payload guard
 
@@ -113,6 +137,24 @@ export const passwordVerificationPayloadGuard = z.object({
   identifier: interactionIdentifierGuard,
   password: z.string().min(1),
 }) satisfies ToZodObject<PasswordVerificationPayload>;
+
+/**
+ * The subject-bound password payload: the password alone. Accepted only when the interaction
+ * carries a subject; the password is then verified against that user's credential.
+ */
+export type SubjectPasswordVerificationPayload = {
+  identifier?: undefined;
+  password: string;
+};
+export const subjectPasswordVerificationPayloadGuard = z.object({
+  identifier: z.undefined(),
+  password: z.string().min(1),
+}) satisfies ToZodObject<SubjectPasswordVerificationPayload>;
+
+/** The full password payload, or the subject-bound shape. */
+export type PasswordVerificationRequestBody =
+  | PasswordVerificationPayload
+  | SubjectPasswordVerificationPayload;
 
 /** Payload type for `POST /api/experience/verification/totp/verify`. */
 export type TotpVerificationVerifyPayload = {
@@ -220,15 +262,6 @@ export type UpdateProfileApiPayload = z.infer<typeof updateProfileApiPayloadGuar
 
 /**
  * Legacy interaction identifier payload guard
- *
- * @remark
- * Following are the types for legacy interaction APIs. They are all treated as deprecated, and can be removed
- * once the new Experience API are fully implemented and migrated.
- * =================================================================================================================
- */
-
-/**
- * Detailed interaction identifier payload guard
  */
 const usernamePasswordPayloadGuard = z.object({
   username: z.string().min(1),
@@ -269,8 +302,6 @@ export const socialPhonePayloadGuard = z.object({
 
 export type SocialPhonePayload = z.infer<typeof socialPhonePayloadGuard>;
 
-export const eventGuard = z.nativeEnum(InteractionEvent);
-
 export const identifierPayloadGuard = z.union([
   usernamePasswordPayloadGuard,
   emailPasswordPayloadGuard,
@@ -294,7 +325,8 @@ export type IdentifierPayload =
 
 export const profileGuard = z.object({
   username: z.string().regex(usernameRegEx).optional(),
-  email: z.string().regex(emailRegEx).optional(),
+  // Matches the width of the `users.primary_email` column.
+  email: z.string().max(128).regex(emailRegEx).optional(),
   phone: z.string().regex(phoneRegEx).optional(),
   connectorId: z.string().optional(),
   password: z.string().optional(),
@@ -310,6 +342,57 @@ export enum MissingProfile {
   emailOrPhone = 'emailOrPhone',
   extraProfile = 'extraProfile',
 }
+
+/** A social or enterprise SSO connector linked to the pinned user that can serve as subject proof. */
+export type SubjectProofConnector = {
+  type: 'social' | 'sso';
+  connectorId: string;
+};
+
+/**
+ * The masked primary identifiers of the pinned user. Only the masked values ever leave the
+ * server: the step-up UI shows them as hints and never supplies a raw identifier.
+ */
+export type MaskedIdentifiers = {
+  email?: string;
+  phone?: string;
+};
+
+/**
+ * The authentication context `GET /api/experience/interaction` exposes when the interaction was
+ * created from a login prompt that carries requested `acr_values`. The requested part is copied
+ * verbatim from the prompt details at creation and never mutated; the lists are evaluated on
+ * every read from the pinned user's enrolled methods and the context the interaction achieved so
+ * far, and are never persisted, so a factor change during the interaction's lifetime is reflected.
+ */
+export type InteractionAuthenticationContext = RequestedAuthenticationContext & {
+  /**
+   * The class the interaction pursues, computed on every read and never persisted: the first
+   * requested class the subject can reach, or the first requested one when none is reachable.
+   * Absent while no subject is known.
+   */
+  selectedAcr?: LogtoAcr;
+  /** The methods that can still contribute to the selected class from where the interaction stands. */
+  availableMethods: VerificationType[];
+  /** The first factors the user may establish under a fresh subject proof. */
+  establishableMethods: MissingProfile[];
+  /** The MFA factors the user may enroll after a fresh first factor. */
+  enrollableFactors: MfaFactor[];
+  /** The linked connectors that can serve as subject proof in pure step-up. */
+  subjectProofConnectors: SubjectProofConnector[];
+  maskedIdentifiers: MaskedIdentifiers;
+};
+
+export const interactionAuthenticationContextGuard = requestedAuthenticationContextGuard.extend({
+  selectedAcr: z.nativeEnum(LogtoAcr).optional(),
+  availableMethods: z.nativeEnum(VerificationType).array(),
+  establishableMethods: z.nativeEnum(MissingProfile).array(),
+  enrollableFactors: z.nativeEnum(MfaFactor).array(),
+  subjectProofConnectors: z
+    .object({ type: z.enum(['social', 'sso']), connectorId: z.string() })
+    .array(),
+  maskedIdentifiers: z.object({ email: z.string().optional(), phone: z.string().optional() }),
+}) satisfies ToZodObject<InteractionAuthenticationContext>;
 
 export const bindTotpPayloadGuard = z.object({
   // Unlike identifier payload which has indicator like "email",
@@ -404,35 +487,25 @@ export const pendingTotpGuard = z.object({
   secret: z.string(),
 });
 
-export type PendingTotp = z.infer<typeof pendingTotpGuard>;
-
 export const pendingWebAuthnGuard = z.object({
   type: z.literal(MfaFactor.WebAuthn),
   challenge: z.string(),
 });
-
-export type PendingWebAuthn = z.infer<typeof pendingWebAuthnGuard>;
 
 export const pendingBackupCodeGuard = z.object({
   type: z.literal(MfaFactor.BackupCode),
   codes: z.array(z.string()),
 });
 
-export type PendingBackupCode = z.infer<typeof pendingBackupCodeGuard>;
-
 export const pendingEmailVerificationCodeGuard = z.object({
   type: z.literal(MfaFactor.EmailVerificationCode),
   email: z.string(),
 });
 
-export type PendingEmailVerificationCode = z.infer<typeof pendingEmailVerificationCodeGuard>;
-
 export const pendingPhoneVerificationCodeGuard = z.object({
   type: z.literal(MfaFactor.PhoneVerificationCode),
   phone: z.string(),
 });
-
-export type PendingPhoneVerificationCode = z.infer<typeof pendingPhoneVerificationCodeGuard>;
 
 // Some information like TOTP secret should be generated in the backend
 // and stored in the interaction temporarily.
@@ -443,8 +516,6 @@ export const pendingMfaGuard = z.discriminatedUnion('type', [
   pendingEmailVerificationCodeGuard,
   pendingPhoneVerificationCodeGuard,
 ]);
-
-export type PendingMfa = z.infer<typeof pendingMfaGuard>;
 
 export const bindTotpGuard = pendingTotpGuard;
 

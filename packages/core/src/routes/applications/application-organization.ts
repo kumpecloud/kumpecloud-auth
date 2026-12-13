@@ -1,9 +1,11 @@
-import { organizationWithOrganizationRolesGuard } from '@logto/schemas';
+import { ManagementApiScope } from '@logto/schemas';
 import { z } from 'zod';
 
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import koaPagination from '#src/middleware/koa-pagination.js';
 
+import { organizationWithRolesResponseGuard } from '../organization/guards.js';
 import { type ManagementApiRouter, type RouterInitArgs } from '../types.js';
 
 export default function applicationOrganizationRoutes<T extends ManagementApiRouter>(
@@ -11,10 +13,11 @@ export default function applicationOrganizationRoutes<T extends ManagementApiRou
 ) {
   router.get(
     '/applications/:id/organizations',
+    koaManagementApiPermission(ManagementApiScope.ReadApplications),
     koaPagination({ isOptional: true }),
     koaGuard({
       params: z.object({ id: z.string() }),
-      response: organizationWithOrganizationRolesGuard.array(),
+      response: organizationWithRolesResponseGuard.array(),
       status: [200, 404],
     }),
     async (ctx, next) => {

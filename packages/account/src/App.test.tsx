@@ -1,15 +1,12 @@
 import { Prompt, useLogto } from '@logto/react';
+import { AccountCenterControlValue } from '@logto/schemas';
 import { type ReactNode } from 'react';
 
 import { Main } from './App';
 import renderWithPageContext, {
   mockAccountCenterSettings,
 } from './__mocks__/RenderWithPageContext';
-
-jest.mock('@ac/constants/env', () => ({
-  __esModule: true,
-  isDevFeaturesEnabled: false,
-}));
+import { getLoginHint, setLoginHint } from './utils/account-center-route';
 
 // Note: jest.requireActual('@logto/react') can't be used here, as it pulls in
 // @logto/client → @logto/js, which fails to resolve under the monorepo's
@@ -32,6 +29,20 @@ jest.mock('@logto/react', () => ({
   useHandleSignInCallback: jest.fn(() => ({ error: undefined })),
 }));
 
+jest.mock('react-router-dom', () => {
+  const actual = jest.requireActual('react-router-dom') as unknown as Record<string, unknown>;
+  const React = jest.requireActual('react') as unknown as {
+    createElement: (type: string, props: Record<string, string>) => unknown;
+  };
+
+  return {
+    __esModule: true,
+    ...actual,
+    Navigate: ({ to }: { readonly to: string }) =>
+      React.createElement('div', { 'data-testid': 'navigate', 'data-to': to }),
+  };
+});
+
 const setLocation = (pathname: string, search = '') => {
   // eslint-disable-next-line @silverhand/fp/no-mutating-methods
   Object.defineProperty(window, 'location', {
@@ -50,7 +61,6 @@ type UseLogtoReturn = {
   isAuthenticated: boolean;
   isLoading: boolean;
   signIn: jest.Mock;
-  clearAllTokens: jest.Mock;
 };
 
 const setupUseLogto = (overrides: Partial<UseLogtoReturn> = {}): UseLogtoReturn => {
@@ -58,7 +68,6 @@ const setupUseLogto = (overrides: Partial<UseLogtoReturn> = {}): UseLogtoReturn 
     isAuthenticated: true,
     isLoading: false,
     signIn: jest.fn(),
-    clearAllTokens: jest.fn(),
     ...overrides,
   };
   (useLogto as jest.Mock).mockReturnValue(value);
@@ -68,16 +77,17 @@ const setupUseLogto = (overrides: Partial<UseLogtoReturn> = {}): UseLogtoReturn 
 describe('Account Center <Main /> auth-redirect effects', () => {
   afterEach(() => {
     jest.clearAllMocks();
+    sessionStorage.clear();
   });
 
   describe('userInfoError while authenticated', () => {
     it('attempts silent re-auth via Prompt.None when account center is enabled', () => {
-      setLocation('/account');
+      setLocation('/account/profile');
       const { signIn } = setupUseLogto();
 
       renderWithPageContext(
         <Main />,
-        { initialEntries: ['/account'] },
+        { initialEntries: ['/profile'] },
         { pageContext: { userInfoError: new Error('userinfo failed') } }
       );
 
@@ -105,18 +115,25 @@ describe('Account Center <Main /> auth-redirect effects', () => {
   });
 
   describe('silent re-auth failure fallback', () => {
-    it('falls back to Prompt.Login when redirected back with error=login_required', () => {
+    it('redirects the root account route before falling back to tab-level auth', () => {
       setLocation('/account', '?error=login_required');
       const { signIn } = setupUseLogto({ isAuthenticated: false });
 
-      renderWithPageContext(
+      const { getByTestId } = renderWithPageContext(
         <Main />,
         { initialEntries: ['/account?error=login_required'] },
-        { pageContext: {} }
+        {
+          pageContext: {
+            accountCenterSettings: {
+              ...mockAccountCenterSettings,
+              profileFields: [{ name: 'name' }],
+            },
+          },
+        }
       );
 
-      expect(signIn).toHaveBeenCalledTimes(1);
-      expect(signIn).toHaveBeenCalledWith(expect.objectContaining({ prompt: Prompt.Login }));
+      expect(getByTestId('navigate').dataset.to).toBe('/profile');
+      expect(signIn).not.toHaveBeenCalled();
     });
 
     it('does not trigger any signIn when account center is disabled', () => {
@@ -138,11 +155,11 @@ describe('Account Center <Main /> auth-redirect effects', () => {
   });
 
   describe('unauthenticated landing', () => {
-    it('starts a regular sign-in without a prompt when account center is enabled', () => {
-      setLocation('/account');
+    it('starts a regular sign-in without a prompt when landing on a tab', () => {
+      setLocation('/account/profile');
       const { signIn } = setupUseLogto({ isAuthenticated: false });
 
-      renderWithPageContext(<Main />, { initialEntries: ['/account'] }, { pageContext: {} });
+      renderWithPageContext(<Main />, { initialEntries: ['/profile'] }, { pageContext: {} });
 
       expect(signIn).toHaveBeenCalledTimes(1);
       expect(signIn.mock.calls[0]?.[0]).toEqual(
@@ -151,20 +168,165 @@ describe('Account Center <Main /> auth-redirect effects', () => {
       );
       expect(signIn.mock.calls[0]?.[0]?.prompt).toBeUndefined();
     });
+
+    it('forwards the stored login hint to sign-in', () => {
+      setLoginHint('foo@example.com');
+      setLocation('/account/profile');
+      const { signIn } = setupUseLogto({ isAuthenticated: false });
+
+      renderWithPageContext(<Main />, { initialEntries: ['/profile'] }, { pageContext: {} });
+
+      expect(signIn).toHaveBeenCalledWith(
+        expect.objectContaining({ loginHint: 'foo@example.com' })
+      );
+    });
   });
 
-  describe('auth callback in flight', () => {
-    it('does not fire the auth-redirect signIn while handling the ?code= callback', () => {
-      setLocation('/account', '?code=abc123');
-      const { signIn } = setupUseLogto({ isAuthenticated: false });
+  describe('login hint lifetime', () => {
+    it('clears the stored login hint once the signed-in user is loaded', () => {
+      setLoginHint('foo@example.com');
+      setLocation('/account/profile');
+      setupUseLogto();
+
+      renderWithPageContext(<Main />, { initialEntries: ['/profile'] }, { pageContext: {} });
+
+      expect(getLoginHint()).toBeUndefined();
+    });
+
+    it('keeps the stored login hint while user info fails, for the re-auth fallback', () => {
+      setLoginHint('foo@example.com');
+      setLocation('/account/profile');
+      setupUseLogto();
 
       renderWithPageContext(
         <Main />,
-        { initialEntries: ['/account?code=abc123'] },
-        { pageContext: { userInfoError: new Error('still loading') } }
+        { initialEntries: ['/profile'] },
+        { pageContext: { userInfo: undefined, userInfoError: new Error('userinfo failed') } }
       );
 
+      expect(getLoginHint()).toBe('foo@example.com');
+    });
+  });
+
+  describe('root account route redirect', () => {
+    it('redirects to the profile tab when it is available', () => {
+      setLocation('/account');
+      const { signIn } = setupUseLogto({ isAuthenticated: false, isLoading: true });
+
+      const { getByTestId } = renderWithPageContext(
+        <Main />,
+        { initialEntries: ['/account'] },
+        {
+          pageContext: {
+            accountCenterSettings: {
+              ...mockAccountCenterSettings,
+              profileFields: [{ name: 'name' }],
+            },
+            userInfo: undefined,
+            isLoadingUserInfo: true,
+          },
+        }
+      );
+
+      expect(getByTestId('navigate').dataset.to).toBe('/profile');
       expect(signIn).not.toHaveBeenCalled();
     });
+
+    it('redirects to the security tab when profile is unavailable', () => {
+      setLocation('/account');
+      setupUseLogto({ isAuthenticated: false });
+
+      const { getByTestId } = renderWithPageContext(
+        <Main />,
+        { initialEntries: ['/account'] },
+        {
+          pageContext: {
+            accountCenterSettings: {
+              ...mockAccountCenterSettings,
+              profileFields: [],
+            },
+          },
+        }
+      );
+
+      expect(getByTestId('navigate').dataset.to).toBe('/security');
+    });
+
+    it('redirects to the sessions tab when profile and security are unavailable', () => {
+      setLocation('/account');
+      setupUseLogto({ isAuthenticated: false });
+
+      const { getByTestId } = renderWithPageContext(
+        <Main />,
+        { initialEntries: ['/account'] },
+        {
+          pageContext: {
+            accountCenterSettings: {
+              ...mockAccountCenterSettings,
+              profileFields: [],
+              fields: {
+                ...mockAccountCenterSettings.fields,
+                email: AccountCenterControlValue.Off,
+                mfa: AccountCenterControlValue.Off,
+                password: AccountCenterControlValue.Off,
+                phone: AccountCenterControlValue.Off,
+                session: AccountCenterControlValue.Edit,
+                username: AccountCenterControlValue.Off,
+              },
+            },
+          },
+        }
+      );
+
+      expect(getByTestId('navigate').dataset.to).toBe('/sessions');
+    });
+
+    it('shows the home error page when no tab is available', () => {
+      setLocation('/account');
+      const { signIn } = setupUseLogto({ isAuthenticated: false });
+
+      const { getByText } = renderWithPageContext(
+        <Main />,
+        { initialEntries: ['/account'] },
+        {
+          pageContext: {
+            accountCenterSettings: {
+              ...mockAccountCenterSettings,
+              profileFields: [],
+              fields: {
+                ...mockAccountCenterSettings.fields,
+                email: AccountCenterControlValue.Off,
+                mfa: AccountCenterControlValue.Off,
+                password: AccountCenterControlValue.Off,
+                phone: AccountCenterControlValue.Off,
+                session: AccountCenterControlValue.Off,
+                username: AccountCenterControlValue.Off,
+              },
+            },
+          },
+        }
+      );
+
+      expect(getByText('account_center.home.title')).toBeTruthy();
+      expect(signIn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('auth callback in flight', () => {
+    it.each([false, true])(
+      'does not fire the auth-redirect signIn while handling the ?code= callback (isAuthenticated=%s)',
+      (isAuthenticated) => {
+        setLocation('/account', '?code=abc123');
+        const { signIn } = setupUseLogto({ isAuthenticated });
+
+        renderWithPageContext(
+          <Main />,
+          { initialEntries: ['/account?code=abc123'] },
+          { pageContext: { userInfoError: new Error('still loading') } }
+        );
+
+        expect(signIn).not.toHaveBeenCalled();
+      }
+    );
   });
 });

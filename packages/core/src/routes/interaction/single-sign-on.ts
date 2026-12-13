@@ -1,4 +1,4 @@
-import { InteractionEvent, SignInMode } from '@logto/schemas';
+import { InteractionEvent, LogtoActionKey, SignInMode } from '@logto/schemas';
 import type Router from 'koa-router';
 import { type IRouterParamContext } from 'koa-router';
 import { z } from 'zod';
@@ -125,7 +125,7 @@ export default function singleSignOnRoutes<T extends IRouterParamContext>(
       params: z.object({
         connectorId: z.string(),
       }),
-      status: [200, 404, 403, 500],
+      status: [200, 404, 403, 422, 500],
       response: z.object({
         redirectTo: z.string(),
       }),
@@ -145,6 +145,12 @@ export default function singleSignOnRoutes<T extends IRouterParamContext>(
       assertThat(
         signInMode !== SignInMode.SignIn,
         new RequestError({ code: 'auth.forbidden', status: 403 })
+      );
+
+      // Only the Experience API runs the Pre-register action, so legacy refuses while it's enabled.
+      assertThat(
+        !(await libraries.actions.isActionEnabled(LogtoActionKey.PreRegister)),
+        new RequestError({ code: 'action.registration_denied', status: 422 })
       );
 
       // Throw 404 if no related session found
@@ -196,7 +202,10 @@ export default function singleSignOnRoutes<T extends IRouterParamContext>(
 
       assertThat(domain, new RequestError({ code: 'guard.invalid_input', status: 400, email }));
 
-      const availableConnectors = connectors.filter(({ domains }) => domains.includes(domain));
+      const normalizedDomain = domain.toLowerCase();
+      const availableConnectors = connectors.filter(({ domains }) =>
+        domains.some((configuredDomain) => configuredDomain.toLowerCase() === normalizedDomain)
+      );
 
       ctx.body = availableConnectors.map(({ id }) => id);
 

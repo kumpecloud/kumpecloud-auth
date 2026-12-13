@@ -1,4 +1,5 @@
 const user = {
+  id_already_in_use: 'To ID użytkownika jest już zajęte.',
   username_already_in_use: 'Nazwa użytkownika jest już zajęta.',
   username_starts_with_number: 'Nazwa użytkownika nie może zaczynać się od cyfry.',
   username_invalid_charset_hard:
@@ -20,6 +21,8 @@ const user = {
   identity_already_in_use: 'Konto społecznościowe zostało już powiązane z istniejącym kontem.',
   social_account_exists_in_profile:
     'To konto społecznościowe zostało już powiązane z Twoim profilem.',
+  social_provider_already_linked:
+    'Inne konto tego dostawcy jest już powiązane. Zaloguj się za pomocą powiązanego konta lub innej metody.',
   cannot_delete_self: 'Nie możesz usunąć swojego konta.',
   sign_up_method_not_enabled: 'Rejestracja tym sposobem jest wyłączona.',
   sign_in_method_not_enabled: 'Logowanie tym sposobem jest wyłączone.',
@@ -44,10 +47,20 @@ const user = {
   missing_mfa: 'Musisz podłączyć dodatkowe MFA przed zalogowaniem.',
   totp_already_in_use: 'TOTP jest już w użyciu.',
   backup_code_already_in_use: 'Kod zapasowy jest już w użyciu.',
+  email_mfa_already_in_use: 'MFA z kodem weryfikacyjnym e-mail jest już w użyciu.',
+  phone_mfa_already_in_use: 'MFA z kodem weryfikacyjnym SMS jest już w użyciu.',
+  email_mfa_requires_primary_email:
+    'Użytkownik musi mieć główny adres e-mail, aby korzystać z MFA z kodem weryfikacyjnym e-mail.',
+  phone_mfa_requires_primary_phone:
+    'Użytkownik musi mieć główny numer telefonu, aby korzystać z MFA z kodem weryfikacyjnym SMS.',
   password_algorithm_required: 'Wymagany jest algorytm hasła.',
   password_and_digest:
     'Nie możesz ustawić zarówno hasła w postaci tekstu jawnego, jak i skrótu hasła.',
   personal_access_token_name_exists: 'Nazwa osobistego tokenu dostępu już istnieje.',
+  personal_access_token_limit_exceeded:
+    'Możesz mieć maksymalnie {{limit}} aktywnych osobistych tokenów dostępu.',
+  personal_access_token_invalid_expiration:
+    'Czas wygaśnięcia musi przypadać w przyszłości i nie później niż {{maxDays}} dni od teraz.',
   totp_secret_invalid: 'Podano nieprawidłowy sekret TOTP.',
   wrong_backup_code_format: 'Format kodu zapasowego jest nieprawidłowy.',
   username_required:

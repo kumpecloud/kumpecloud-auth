@@ -1,4 +1,11 @@
-import type { BindMfa, CreateUser, Scope, User } from '@logto/schemas';
+/* eslint-disable max-lines -- The user library keeps all user-related operations, including JIT provisioning, in one place. */
+import type {
+  BindMfa,
+  CreateUser,
+  JitOrganizationRoleAssignment,
+  Scope,
+  User,
+} from '@logto/schemas';
 import {
   adminTenantId,
   ProductEvent,
@@ -226,12 +233,13 @@ export const createUserLibrary = (tenantId: string, queries: Queries) => {
     return user;
   };
 
-  const signOutUser = async (userId: string) => {
+  const signOutUser = async (userId: string, { revokeGrants = false } = {}) => {
     await Promise.all([
       revokeInstanceByUserId('AccessToken', userId),
       revokeInstanceByUserId('RefreshToken', userId),
       revokeInstanceByUserId('Session', userId),
       oidcSessionExtensions.deleteByAccountId(userId),
+      ...(revokeGrants ? [revokeInstanceByUserId('Grant', userId)] : []),
     ]);
   };
 
@@ -245,49 +253,27 @@ export const createUserLibrary = (tenantId: string, queries: Queries) => {
     | {
         /** The user ID to provision organizations for. */
         userId: string;
-        /** The user's email to determine JIT organizations. */
-        email: string;
-        /** The SSO connector ID to determine JIT organizations. */
-        ssoConnectorId?: undefined;
-        organizationIds?: undefined;
-      }
-    | {
-        /** The user ID to provision organizations for. */
-        userId: string;
-        /** The user's email to determine JIT organizations. */
-        email?: undefined;
         /** The SSO connector ID to determine JIT organizations. */
         ssoConnectorId: string;
         organizationIds?: undefined;
+        organizationRoles?: undefined;
       }
     | {
         userId: string;
-        email?: undefined;
-        ssoConnectorId?: undefined;
         organizationIds: string[];
+        /** When set, assign these roles instead of the default JIT roles of the given organizations. */
+        organizationRoles?: JitOrganizationRoleAssignment[];
+        ssoConnectorId?: undefined;
       };
 
-  // TODO: If the user's email is not verified, we should not provision the user into any organization.
   /**
-   * Provision the user with JIT organizations and roles based on the user's email domain and the
-   * enterprise SSO connector. Returns only the JIT orgs the user was newly added to (i.e. orgs
-   * the user was not already a member of) so callers can decide whether to emit
-   * `Organization.Membership.Updated` for each org and what `addedUserIds` to include.
+   * Insert the user into the resolved JIT organizations and assign the corresponding JIT roles.
+   * Returns only the orgs the user was newly added to (i.e. orgs the user was not already a member of).
    */
-  const provisionOrganizations = async ({
-    userId,
-    email,
-    ssoConnectorId,
-    organizationIds,
-  }: ProvisionOrganizationsParams): Promise<readonly JitOrganization[]> => {
-    const userEmailDomain = email?.split('@')[1];
-    const jitOrganizations = condArray(
-      userEmailDomain &&
-        (await organizations.jit.emailDomains.getJitOrganizations(userEmailDomain)),
-      ssoConnectorId && (await organizations.jit.ssoConnectors.getJitOrganizations(ssoConnectorId)),
-      organizationIds && (await organizations.jit.getJitOrganizationsByIds(organizationIds))
-    );
-
+  const insertJitMemberships = async (
+    userId: string,
+    jitOrganizations: readonly JitOrganization[]
+  ): Promise<readonly JitOrganization[]> => {
     if (jitOrganizations.length === 0) {
       return [];
     }
@@ -319,6 +305,93 @@ export const createUserLibrary = (tenantId: string, queries: Queries) => {
     );
   };
 
+  /**
+   * Resolve the explicit JIT organizations. When role assignments are given, they replace the
+   * default JIT roles of their organizations, while the other organizations keep the default ones.
+   * The roles may have changed since the assignments were recorded (e.g. in a one-time token), so
+   * only the ones that can still be assigned to a user are kept; assigning the others would
+   * violate the constraints of the relation table and fail the whole sign-in.
+   */
+  const findJitOrganizationsByIds = async (
+    organizationIds: string[],
+    organizationRoles: JitOrganizationRoleAssignment[] = []
+  ): Promise<readonly JitOrganization[]> => {
+    const jitOrganizations = await organizations.jit.getJitOrganizationsByIds(organizationIds);
+
+    if (organizationRoles.length === 0) {
+      return jitOrganizations;
+    }
+
+    const roles = await organizations.roles.findByIds([
+      ...new Set(organizationRoles.flatMap(({ organizationRoleIds }) => organizationRoleIds)),
+    ]);
+    const userRoleIds = new Set(
+      roles.filter(({ type }) => type === RoleType.User).map(({ id }) => id)
+    );
+
+    return jitOrganizations.map((jitOrganization) => {
+      const assignment = organizationRoles.find(
+        ({ organizationId }) => organizationId === jitOrganization.organizationId
+      );
+
+      return assignment
+        ? {
+            organizationId: assignment.organizationId,
+            organizationRoleIds: assignment.organizationRoleIds.filter((id) => userRoleIds.has(id)),
+          }
+        : jitOrganization;
+    });
+  };
+
+  /**
+   * Provision the user with JIT organizations and roles based on SSO connector or explicit org IDs.
+   * For email-domain JIT, use `provisionOrganizationsByEmailDomain` instead.
+   * Returns only the JIT orgs the user was newly added to (i.e. orgs the user was not already a
+   * member of) so callers can decide whether to emit `Organization.Membership.Updated` for each
+   * org and what `addedUserIds` to include.
+   */
+  const provisionOrganizations = async ({
+    userId,
+    ssoConnectorId,
+    organizationIds,
+    organizationRoles,
+  }: ProvisionOrganizationsParams): Promise<readonly JitOrganization[]> => {
+    const jitOrganizations = condArray(
+      ssoConnectorId && (await organizations.jit.ssoConnectors.getJitOrganizations(ssoConnectorId)),
+      organizationIds && (await findJitOrganizationsByIds(organizationIds, organizationRoles))
+    );
+
+    return insertJitMemberships(userId, jitOrganizations);
+  };
+
+  // TODO: If the user's email is not verified, we should not provision the user into any organization.
+  /**
+   * Provision the user with JIT organizations and roles based on the email domain.
+   * Returns only the JIT orgs the user was newly added to.
+   *
+   * @param excludedOrganizationIds Organizations to skip, e.g. the ones already provisioned with
+   * explicit roles that the default JIT roles must not be added to.
+   */
+  const provisionOrganizationsByEmailDomain = async (
+    userId: string,
+    email: string,
+    excludedOrganizationIds: readonly string[] = []
+  ): Promise<readonly JitOrganization[]> => {
+    const userEmailDomain = email.split('@')[1];
+    if (!userEmailDomain) {
+      return [];
+    }
+    const jitOrganizations =
+      await organizations.jit.emailDomains.getJitOrganizations(userEmailDomain);
+
+    return insertJitMemberships(
+      userId,
+      jitOrganizations.filter(
+        ({ organizationId }) => !excludedOrganizationIds.includes(organizationId)
+      )
+    );
+  };
+
   return {
     generateUserId,
     insertUser,
@@ -331,5 +404,7 @@ export const createUserLibrary = (tenantId: string, queries: Queries) => {
     signOutUser,
     findUserSsoIdentities,
     provisionOrganizations,
+    provisionOrganizationsByEmailDomain,
   };
 };
+/* eslint-enable max-lines */

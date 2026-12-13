@@ -1,6 +1,7 @@
 import {
   AgreeToTermsPolicy,
   AlternativeSignUpIdentifier,
+  CrossOriginOpenerPolicy,
   MfaFactor,
   MfaPolicy,
   SignInIdentifier,
@@ -52,6 +53,7 @@ const mockSignInExperience: SignInExperience = {
   agreeToTermsPolicy: AgreeToTermsPolicy.Automatic,
   customUiAssets: null,
   customUiCsp: {},
+  crossOriginOpenerPolicy: CrossOriginOpenerPolicy.UnsafeNone,
   passwordPolicy: {},
   passwordExpiration: {
     enabled: false,
@@ -64,7 +66,9 @@ const mockSignInExperience: SignInExperience = {
   adaptiveMfa: {
     enabled: true,
   },
+  trustedDevice: {},
   singleSignOnEnabled: false,
+  ssoBrandingBeforeEmailMatch: true,
   socialSignIn: {},
   supportEmail: null,
   supportWebsiteUrl: null,
@@ -105,7 +109,8 @@ describe('sign-in experience parser', () => {
           scriptSrc: [' ', ' https://scripts.example.com '],
           connectSrc: [''],
         },
-      }
+      },
+      { isCustomUiCspEnabled: true }
     );
 
     expect(payload.customUiCsp).toEqual({
@@ -113,11 +118,20 @@ describe('sign-in experience parser', () => {
     });
   });
 
-  it('omits empty Custom UI CSP directive arrays before submit and compare', () => {
-    const formData = sieFormDataParser.fromSignInExperience(mockSignInExperience);
+  it('omits Custom UI CSP when the feature is not enabled for the current tenant', () => {
+    const formData = sieFormDataParser.fromSignInExperience({
+      ...mockSignInExperience,
+      customUiCsp: {
+        scriptSrc: ['https://scripts.example.com'],
+      },
+    });
 
-    const submitPayload = sieFormDataParser.toSignInExperience(formData);
-    const comparePayload = signInExperienceToUpdatedDataParser(mockSignInExperience);
+    const submitPayload = sieFormDataParser.toSignInExperience(formData, {
+      isCustomUiCspEnabled: false,
+    });
+    const comparePayload = signInExperienceToUpdatedDataParser(mockSignInExperience, {
+      isCustomUiCspEnabled: false,
+    });
 
     expect(submitPayload).not.toHaveProperty('customUiCsp');
     expect(comparePayload).not.toHaveProperty('customUiCsp');
@@ -134,13 +148,51 @@ describe('sign-in experience parser', () => {
     });
 
     expect(formData.customUiCsp).toEqual(customUiCsp);
-    expect(sieFormDataParser.toSignInExperience(formData).customUiCsp).toEqual(customUiCsp);
     expect(
-      signInExperienceToUpdatedDataParser({
-        ...mockSignInExperience,
-        customUiCsp,
-      }).customUiCsp
+      sieFormDataParser.toSignInExperience(formData, { isCustomUiCspEnabled: true }).customUiCsp
     ).toEqual(customUiCsp);
+    expect(
+      signInExperienceToUpdatedDataParser(
+        {
+          ...mockSignInExperience,
+          customUiCsp,
+        },
+        { isCustomUiCspEnabled: true }
+      ).customUiCsp
+    ).toEqual(customUiCsp);
+  });
+
+  it('omits the Cross-Origin-Opener-Policy when Bring your UI is not enabled', () => {
+    const signInExperience = {
+      ...mockSignInExperience,
+      crossOriginOpenerPolicy: CrossOriginOpenerPolicy.SameOrigin,
+    };
+    const formData = sieFormDataParser.fromSignInExperience(signInExperience);
+
+    expect(sieFormDataParser.toSignInExperience(formData)).not.toHaveProperty(
+      'crossOriginOpenerPolicy'
+    );
+    expect(signInExperienceToUpdatedDataParser(signInExperience)).not.toHaveProperty(
+      'crossOriginOpenerPolicy'
+    );
+  });
+
+  it('round-trips the Cross-Origin-Opener-Policy when Bring your UI is enabled', () => {
+    const signInExperience = {
+      ...mockSignInExperience,
+      crossOriginOpenerPolicy: CrossOriginOpenerPolicy.SameOriginAllowPopups,
+    };
+    const formData = sieFormDataParser.fromSignInExperience(signInExperience);
+
+    expect(formData.crossOriginOpenerPolicy).toBe(CrossOriginOpenerPolicy.SameOriginAllowPopups);
+    expect(
+      sieFormDataParser.toSignInExperience(formData, { isCustomUiCspEnabled: true })
+        .crossOriginOpenerPolicy
+    ).toBe(CrossOriginOpenerPolicy.SameOriginAllowPopups);
+    expect(
+      signInExperienceToUpdatedDataParser(signInExperience, { isCustomUiCspEnabled: true })
+        .crossOriginOpenerPolicy
+    ).toBe(CrossOriginOpenerPolicy.SameOriginAllowPopups);
   });
 
   it('should omit adaptive mfa from sign-up and sign-in page data', () => {
@@ -218,12 +270,14 @@ describe('sign-in experience parser', () => {
     expect(sieFormDataParser.toSignInExperience(formData).signUpProfileFields).toEqual([]);
   });
 
-  it('should include hideLogtoBranding in payloads', () => {
+  it('should omit hideLogtoBranding from payloads where it is unavailable', () => {
     const formData = sieFormDataParser.fromSignInExperience(mockSignInExperience);
 
-    const payload = sieFormDataParser.toSignInExperience(formData);
+    const payload = sieFormDataParser.toSignInExperience(formData, {
+      isHideLogtoBrandingAvailable: false,
+    });
 
-    expect(payload).toHaveProperty('hideLogtoBranding');
+    expect(payload).not.toHaveProperty('hideLogtoBranding');
   });
 
   it('should convert merged sign-up identifiers back to sign-up schema', () => {
@@ -273,10 +327,12 @@ describe('sign-in experience parser', () => {
     ).toEqual([]);
   });
 
-  it('should include hideLogtoBranding in compare payloads', () => {
-    const comparePayload = signInExperienceToUpdatedDataParser(mockSignInExperience);
+  it('should omit hideLogtoBranding from compare payloads where it is unavailable', () => {
+    const comparePayload = signInExperienceToUpdatedDataParser(mockSignInExperience, {
+      isHideLogtoBrandingAvailable: false,
+    });
 
-    expect(comparePayload).toHaveProperty('hideLogtoBranding');
+    expect(comparePayload).not.toHaveProperty('hideLogtoBranding');
   });
 
   it('should support legacy social and passkey data defaults', () => {

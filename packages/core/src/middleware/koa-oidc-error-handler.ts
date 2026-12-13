@@ -5,6 +5,7 @@ import { errors } from 'oidc-provider';
 import { z } from 'zod';
 
 import { EnvSet } from '#src/env-set/index.js';
+import { oidcErrorPageCsp, renderOidcErrorPage } from '#src/oidc/error-page.js';
 import { getConsoleLogFromContext } from '#src/utils/console.js';
 import { buildAppInsightsTelemetry } from '#src/utils/request.js';
 
@@ -18,12 +19,18 @@ const errorUris: Record<string, string> = Object.freeze({
 });
 
 /**
+ * Browser-facing endpoints with no error UI of their own; the device flow redirects its errors to
+ * the experience. Others, such as `/oidc/token`, must return JSON even if the client prefers HTML.
+ */
+const browserFacingOidcPath = /^\/oidc\/(auth|session\/end)(\/|$)/;
+
+/**
  * Transform oidc-provider error to a format for the client. This is edited from oidc-provider's
  * own implementation.
  *
  * Note: A context-aware console log is required to be present in the context (i.e. `ctx.console`).
  *
- * @see {@link https://github.com/panva/node-oidc-provider/blob/37d0a6cfb3c618141a44cbb904ce45659438f821/lib/helpers/err_out.js | oidc-provider/lib/helpers/err_out.js}
+ * @see {@link https://github.com/panva/node-oidc-provider/blob/505be4aa147c763e6b9bc5acd645f618ad05f053/lib/helpers/err_out.js | oidc-provider/lib/helpers/err_out.js}
  */
 export const errorOut = ({
   expose,
@@ -74,11 +81,16 @@ const isSessionNotFound = (description?: string) =>
  * The original `error` and `error_description` properties will be kept for compliance with the
  * OAuth 2.0 spec.
  *
+ * A request to a {@link browserFacingOidcPath} that prefers HTML over JSON gets an HTML page showing
+ * that body instead, unless `parse_error` is `false`. Errors thrown out of the provider stay JSON,
+ * because `koa-mount` leaves `ctx.path` relative to the mount when it throws. A large body can stay
+ * JSON too, as the known limit below explains.
+ *
  * If the error is not an `oidc-provider` error, the handler will throw the error.
  *
  * @remarks
  * Currently, this is the only way we can check if the error is handled by the `oidc-provider`,
- * because it doesn't call renderError when the [request prefers JSON response](https://github.com/panva/node-oidc-provider/blob/37d0a6cfb3c618141a44cbb904ce45659438f821/lib/shared/error_handler.js#L48-L55).
+ * because it doesn't call renderError when the [request prefers JSON response](https://github.com/panva/node-oidc-provider/blob/505be4aa147c763e6b9bc5acd645f618ad05f053/lib/shared/error_handler.js#L43-L50).
  *
  * @see {@link errorUris} for the list of error URIs.
  */
@@ -96,7 +108,7 @@ export default function koaOidcErrorHandler<StateT, ContextT extends WithI18nCon
       }
 
       // Mimic oidc-provider's error handling, thus we can use the unified logic below.
-      // See https://github.com/panva/node-oidc-provider/blob/37d0a6cfb3c618141a44cbb904ce45659438f821/lib/shared/error_handler.js
+      // See https://github.com/panva/node-oidc-provider/blob/505be4aa147c763e6b9bc5acd645f618ad05f053/lib/shared/error_handler.js
       ctx.status = error.statusCode || 500;
       ctx.body = errorOut(error);
 
@@ -124,6 +136,7 @@ export default function koaOidcErrorHandler<StateT, ContextT extends WithI18nCon
         .object({
           error: z.string(),
           error_description: z.string().optional(),
+          scope: z.string().optional(),
         })
         .safeParse(ctx.body);
 
@@ -140,6 +153,12 @@ export default function koaOidcErrorHandler<StateT, ContextT extends WithI18nCon
           code,
           message: ctx.i18n.t(['errors:' + code, 'errors:oidc.provider_error_fallback'], {
             code,
+            scope: data.scope,
+            interpolation: {
+              // Disable i18next escape value since it's for API response. The HTML error page
+              // escapes whatever it shows.
+              escapeValue: false,
+            },
           }),
           error_uri: uri,
           ...ctx.body,
@@ -150,6 +169,18 @@ export default function koaOidcErrorHandler<StateT, ContextT extends WithI18nCon
         }
 
         void appInsights.trackException(ctx.body, buildAppInsightsTelemetry(ctx));
+
+        // Known limit: `koaCompress` runs inside this handler (see `Tenant.ts`). When the request
+        // accepts compression, as browsers do, it has already compressed any provider error JSON
+        // of 1 KB or more (its default threshold), such as one echoing a long `state`, so this
+        // block never sees that error and the browser gets the raw JSON instead of this page. For
+        // the same reason, this page itself is sent uncompressed.
+        if (browserFacingOidcPath.test(ctx.path) && ctx.accepts('json', 'html') === 'html') {
+          ctx.set('Content-Security-Policy', oidcErrorPageCsp);
+          // Koa keeps the JSON type from the object body when a string replaces it.
+          ctx.type = 'html';
+          ctx.body = renderOidcErrorPage(ctx.i18n, ctx.body);
+        }
       }
     }
   };

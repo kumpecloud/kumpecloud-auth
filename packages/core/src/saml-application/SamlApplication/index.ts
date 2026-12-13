@@ -8,11 +8,13 @@ import {
   BindingType,
   NameIdFormat,
   type SamlAttributeMapping,
+  isSamlForceAuthnEnabled,
 } from '@logto/schemas';
 import { generateStandardId } from '@logto/shared';
 import { cond, conditional, tryThat, type Nullable, type Optional } from '@silverhand/essentials';
 import camelcaseKeys, { type CamelCaseKeys } from 'camelcase-keys';
-import { XMLValidator } from 'fast-xml-parser';
+import { XMLValidator, type ValidationError } from 'fast-xml-parser';
+import { jwtVerify } from 'jose';
 import saml from 'samlify';
 import { ZodError, z } from 'zod';
 
@@ -22,6 +24,7 @@ import {
   buildSingleSignOnUrl,
   buildSamlIdentityProviderEntityId,
 } from '#src/libraries/saml-application/utils.js';
+import { type LogEntry } from '#src/middleware/koa-audit-log.js';
 import { type SamlApplicationDetails } from '#src/queries/saml-application/index.js';
 import {
   fetchOidcConfigRaw,
@@ -44,7 +47,12 @@ import {
 import {
   buildSamlAssertionNameId,
   getSamlAppCallbackUrl,
+  expandMultiValuedAttributeTags,
   generateSamlAttributeTag,
+  getSamlUserAttributeNames,
+  assertSamlAuthnRequestSignatureScope,
+  assertSamlRequestWithinLimits,
+  type SamlTagValue,
 } from './utils.js';
 
 type SamlIdentityProviderConfig = {
@@ -60,6 +68,23 @@ type SamlServiceProviderConfig = {
   entityId: string;
   acsUrl: SamlAcsUrl;
   certificate?: string;
+};
+
+type SamlUserInfo = IdTokenProfileStandardClaims & { auth_time: number };
+
+const toSamlAttributeTagItem = (value: unknown): string =>
+  typeof value === 'object' ? JSON.stringify(value) : String(value);
+
+/**
+ * Array claims keep their items; `expandMultiValuedAttributeTags` emits one value element each.
+ * Object items, such as those of `organization_data` and `sso_identities`, stay JSON-encoded.
+ */
+const toSamlAttributeTagValue = (value: unknown): string | string[] => {
+  if (Array.isArray(value)) {
+    return value.map((item) => toSamlAttributeTagItem(item));
+  }
+
+  return toSamlAttributeTagItem(value);
 };
 
 class SamlApplicationConfig {
@@ -125,8 +150,16 @@ class SamlApplicationConfig {
     return this._details.encryption;
   }
 
+  public get authnRequestConfig() {
+    return this._details.authnRequestConfig;
+  }
+
   public get attributeMapping() {
     return this._details.attributeMapping;
+  }
+
+  public get staticAttributes() {
+    return this._details.staticAttributes;
   }
 }
 
@@ -139,6 +172,7 @@ export class SamlApplication {
 
   private _idp?: saml.IdentityProviderInstance;
   private _sp?: saml.ServiceProviderInstance;
+  private xmlFormatError?: ValidationError['err'];
 
   constructor(
     details: SamlApplicationDetails,
@@ -176,9 +210,36 @@ export class SamlApplication {
 
   public async parseLoginRequest(
     binding: 'post' | 'redirect',
-    loginRequest: Parameters<typeof saml.IdentityProviderInstance.prototype.parseLoginRequest>[2]
+    loginRequest: Parameters<typeof saml.IdentityProviderInstance.prototype.parseLoginRequest>[2],
+    log: LogEntry
   ) {
-    return this.idp.parseLoginRequest(this.sp, binding, loginRequest);
+    const source = binding === 'redirect' ? loginRequest.query : loginRequest.body;
+    assertSamlRequestWithinLimits(binding, String(source?.SAMLRequest));
+
+    const result = await tryThat(this.idp.parseLoginRequest(this.sp, binding, loginRequest), () => {
+      if (this.xmlFormatError) {
+        const { code, line, col, msg } = this.xmlFormatError;
+        log.append({
+          samlRequestError: {
+            category: 'xml_format',
+            code,
+            line,
+            column: col,
+            // A lone surrogate, from the parser or from the cut, would make the audit log insert fail.
+            message: msg
+              .replaceAll(/\p{Cc}/gu, '')
+              .slice(0, 256)
+              .toWellFormed(),
+          },
+        });
+      }
+
+      throw new RequestError('application.saml.invalid_saml_request');
+    });
+    if (this.config.authnRequestConfig?.requireSignedAuthnRequests && binding === 'post') {
+      assertSamlAuthnRequestSignatureScope(result.samlContent);
+    }
+    return result;
   }
 
   public createSamlResponse = async ({
@@ -188,7 +249,7 @@ export class SamlApplication {
     sessionId,
     sessionExpiresAt,
   }: {
-    userInfo: IdTokenProfileStandardClaims;
+    userInfo: SamlUserInfo;
     relayState: Nullable<string>;
     samlRequestId: Nullable<string>;
     sessionId: Optional<string>;
@@ -200,8 +261,7 @@ export class SamlApplication {
   }> => {
     const optionalRelayState = conditional(relayState);
     // TODO: fix binding method
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-    const { context, entityEndpoint } = await this.idp.createLoginResponse(
+    const loginResponse = await this.idp.createLoginResponse(
       this.sp,
       // @ts-expect-error --fix request object later
       null,
@@ -212,32 +272,58 @@ export class SamlApplication {
       optionalRelayState
     );
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-    return { context, entityEndpoint, relayState: optionalRelayState };
+    // The `post` binding yields a `PostBindingContext`, which carries `entityEndpoint`; samlify
+    // only types the union of binding contexts. Assert it rather than silently defaulting, so a
+    // samlify contract change surfaces instead of producing an empty ACS endpoint.
+    assertThat(
+      'entityEndpoint' in loginResponse,
+      new Error('Expected a POST binding context from `createLoginResponse`.')
+    );
+
+    return {
+      context: loginResponse.context,
+      entityEndpoint: loginResponse.entityEndpoint,
+      relayState: optionalRelayState,
+    };
   };
 
   // Helper functions for SAML callback
   public handleOidcCallbackAndGetUserInfo = async ({ code }: { code: string }) => {
     // Exchange authorization code for tokens
-    const { accessToken } = await this.exchangeAuthorizationCode({
+    const { accessToken, idToken } = await this.exchangeAuthorizationCode({
       code,
     });
 
     assertThat(accessToken, new RequestError('oidc.access_denied'));
 
-    // Get user info using access token
-    return this.getUserInfo({ accessToken });
+    const { payload } = await jwtVerify(idToken, this.envSet.oidc.localJWKSet, {
+      issuer: this.issuer,
+      audience: this.samlApplicationId,
+      requiredClaims: ['sub', 'iat', 'exp', 'auth_time'],
+    });
+    const { auth_time: authTime } = z
+      .object({ auth_time: z.number().int().nonnegative() })
+      .parse(payload);
+    const userInfo = await this.getUserInfo({ accessToken });
+    assertThat(userInfo.sub === payload.sub, new RequestError('oidc.invalid_token'));
+
+    return { ...userInfo, auth_time: authTime };
   };
 
-  public getSignInUrl = async ({ state }: { state?: string }) => {
+  /** Build the internal authorization URL, enforcing both IdP and SP re-authentication policy. */
+  public getSignInUrl = async ({ state, forceAuthn }: { state?: string; forceAuthn?: boolean }) => {
     const { authorizationEndpoint } = await this.fetchOidcConfig();
 
     const queryParameters = new URLSearchParams({
       [QueryKey.ClientId]: this.samlApplicationId,
       [QueryKey.RedirectUri]: this.config.redirectUri,
       [QueryKey.ResponseType]: 'code',
-      [QueryKey.Prompt]: Prompt.Login,
     });
+
+    if (forceAuthn === true || isSamlForceAuthnEnabled(this.config.authnRequestConfig)) {
+      queryParameters.append(QueryKey.Prompt, Prompt.Login);
+      queryParameters.append('max_age', '0');
+    }
 
     queryParameters.append(
       QueryKey.Scope,
@@ -277,6 +363,7 @@ export class SamlApplication {
       ],
       privateKey,
       isAssertionEncrypted: encryptSamlAssertion,
+      wantAuthnRequestsSigned: this.config.authnRequestConfig?.requireSignedAuthnRequests ?? false,
       loginResponseTemplate: this.buildLoginResponseTemplate(),
       nameIDFormat: [nameIdFormat],
     });
@@ -293,7 +380,7 @@ export class SamlApplication {
           Location: acsUrl.url,
         },
       ],
-      signingCert: this.config.certificate,
+      signingCert: this.config.authnRequestConfig?.signingCertificate,
       authnRequestsSigned: this.idp.entityMeta.isWantAuthnRequestsSigned(),
       allowCreate: false,
       ...cond(encryptCert && { encryptCert }),
@@ -419,15 +506,19 @@ export class SamlApplication {
       sessionId,
       sessionExpiresAt,
     }: {
-      userInfo: IdTokenProfileStandardClaims;
+      userInfo: SamlUserInfo;
       samlRequestId: Nullable<string>;
       sessionId: Optional<string>;
       sessionExpiresAt: Optional<string>;
     }) =>
     (template: string) => {
-      const assertionConsumerServiceUrl = this.sp.entityMeta.getAssertionConsumerService(
+      const rawAssertionConsumerServiceUrl = this.sp.entityMeta.getAssertionConsumerService(
         saml.Constants.wording.binding.post
       );
+      // The `samlify` type models this as `string | string[]`; a SP has a single POST ACS URL.
+      const assertionConsumerServiceUrl = Array.isArray(rawAssertionConsumerServiceUrl)
+        ? (rawAssertionConsumerServiceUrl[0] ?? '')
+        : rawAssertionConsumerServiceUrl;
 
       const { nameIDFormat } = this.idp.entitySetting;
       assertThat(nameIDFormat, 'application.saml.name_id_format_required');
@@ -446,6 +537,7 @@ export class SamlApplication {
         SubjectRecipient: assertionConsumerServiceUrl,
         Issuer: this.idp.entityMeta.getEntityID(),
         IssueInstant: now.toISOString(),
+        AuthnInstant: new Date(userInfo.auth_time * 1000).toISOString(),
         AssertionConsumerServiceURL: assertionConsumerServiceUrl,
         StatusCode: saml.Constants.StatusCode.Success,
         ConditionsNotBefore: now.toISOString(),
@@ -455,6 +547,7 @@ export class SamlApplication {
         NameID,
         InResponseTo: samlRequestId ?? 'null',
         ...this.buildSamlAttributesTagValues(userInfo),
+        ...this.buildSamlStaticAttributesTagValues(),
         // Since we currently does not distinguish the way user used to pass authentication, we set the default AuthnContextClassRef to passwordProtectedTransport.
         AuthnContextClassRef:
           saml.Constants.namespace.authnContextClassRef.passwordProtectedTransport,
@@ -462,7 +555,9 @@ export class SamlApplication {
         SessionIndex: sessionId ?? '',
       };
 
-      const context = saml.SamlLib.replaceTagsByValue(template, tagValues);
+      const { template: expandedTemplate, tagValues: scalarTagValues } =
+        expandMultiValuedAttributeTags(template, tagValues);
+      const context = saml.SamlLib.replaceTagsByValue(expandedTemplate, scalarTagValues);
 
       return {
         id,
@@ -473,10 +568,10 @@ export class SamlApplication {
   protected readonly buildLoginResponseTemplate = () => {
     return {
       context: samlLogInResponseTemplate,
-      attributes: (Object.entries(this.config.attributeMapping).length > 0
-        ? Object.values(this.config.attributeMapping)
-        : fallbackAttributes
-      ).map((value) => ({
+      attributes: [
+        ...getSamlUserAttributeNames(this.config.attributeMapping),
+        ...Object.keys(this.config.staticAttributes),
+      ].map((value) => ({
         name: value,
         valueTag: value,
         nameFormat: samlAttributeNameFormatBasic,
@@ -487,7 +582,7 @@ export class SamlApplication {
 
   protected readonly buildSamlAttributesTagValues = (
     userInfo: IdTokenProfileStandardClaims
-  ): Record<string, Nullable<string>> => {
+  ): Record<string, SamlTagValue | SamlTagValue[]> => {
     return Object.entries(this.config.attributeMapping).length > 0
       ? Object.fromEntries(
           Object.entries(this.config.attributeMapping)
@@ -498,10 +593,7 @@ export class SamlApplication {
                 unknown,
               ];
             })
-            .map(([key, value]) => [
-              generateSamlAttributeTag(key),
-              typeof value === 'object' ? JSON.stringify(value) : String(value),
-            ])
+            .map(([key, value]) => [generateSamlAttributeTag(key), toSamlAttributeTagValue(value)])
         )
       : /**
          * User attributes for SAML response
@@ -523,18 +615,28 @@ export class SamlApplication {
         );
   };
 
+  protected readonly buildSamlStaticAttributesTagValues = (): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(this.config.staticAttributes).map(([name, value]) => [
+        generateSamlAttributeTag(name),
+        value,
+      ])
+    );
+
   // Used to check whether xml content is valid in format.
   private setSchemaValidator() {
     saml.setSchemaValidator({
+      // Samlify ignores the resolved value and fails the request only when this throws.
       validate: async (xmlContent: string) => {
-        try {
-          XMLValidator.validate(xmlContent, {
-            allowBooleanAttributes: true,
-          });
+        const result = XMLValidator.validate(xmlContent, {
+          // `assertSamlRequestWithinLimits` counts attributes by their `=`.
+          allowBooleanAttributes: false,
+        });
 
-          return true;
-        } catch {
-          return false;
+        if (result !== true) {
+          // Samlify's redirect flow rejects with a generic `ERR_INVALID_XML`, so record the details for `parseLoginRequest` to log.
+          this.xmlFormatError = result.err;
+          throw new Error(result.err.msg);
         }
       },
     });

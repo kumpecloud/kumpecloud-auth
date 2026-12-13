@@ -43,6 +43,91 @@ const indexContentType = 'text/html; charset=utf-8';
 const noCache = 'no-cache, no-store, must-revalidate';
 const maxAgeSevenDays = 'max-age=604_800_000';
 
+const isPathInsideRoot = (root: string, targetPath: string) => {
+  const relativePath = path.relative(root, targetPath);
+  return !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
+};
+
+/**
+ * Resolve the request URL to a file path inside the static root. Returns `undefined` if the file
+ * does not exist or resolves outside of the static root, either lexically (e.g. `..` segments) or
+ * through symlinks.
+ */
+export const getSafeStaticFilePath = async (staticPath: string, requestUrl: string) => {
+  const [pathname = ''] = requestUrl.split(/[#?]/);
+  const decodedPathname = trySafe(() => decodeURIComponent(pathname));
+
+  if (!decodedPathname || decodedPathname.includes('\\')) {
+    return;
+  }
+
+  const staticRoot = path.resolve(staticPath);
+  const requestPath = decodedPathname.replace(/^\/+/, '');
+  const resolvedPath = path.resolve(staticRoot, requestPath);
+
+  if (!isPathInsideRoot(staticRoot, resolvedPath)) {
+    return;
+  }
+
+  // Resolve symlinks, so that a symlink inside the static root cannot point to a file outside of it
+  const [realStaticRoot, realPath] = await Promise.all([
+    trySafe(fs.realpath(staticRoot)),
+    trySafe(fs.realpath(resolvedPath)),
+  ]);
+
+  if (!realStaticRoot || !realPath || !isPathInsideRoot(realStaticRoot, realPath)) {
+    return;
+  }
+
+  return realPath;
+};
+
+const readFile = async (requestPath: string, start?: number, end?: number) => {
+  const fileHandle = await fs.open(requestPath, 'r');
+  try {
+    const { size } = await fileHandle.stat();
+    const readStart = start ?? 0;
+    // Clamp the requested range to the file size
+    const readEnd = Math.min(end ?? size - 1, size - 1);
+
+    if (start !== undefined && start > readEnd) {
+      throw new Error('Range not satisfiable.');
+    }
+
+    const buffer = Buffer.alloc(readEnd - readStart + 1);
+    await fileHandle.read(buffer, 0, buffer.length, readStart);
+    return { buffer, totalFileSize: size, readStart, readEnd };
+  } finally {
+    await fileHandle.close();
+  }
+};
+
+const setRangeHeaders = (
+  response: http.ServerResponse,
+  range: string,
+  {
+    readStart,
+    readEnd,
+    totalFileSize,
+  }: { readStart: number; readEnd: number; totalFileSize: number }
+) => {
+  if (range) {
+    response.setHeader('Accept-Ranges', 'bytes');
+    response.setHeader('Content-Range', `bytes ${readStart}-${readEnd}/${totalFileSize}`);
+  }
+};
+
+const isStaticFileProxyMethod = (method?: string) => method === 'HEAD' || method === 'GET';
+
+const getStaticFileRequestPath = async (
+  staticPath: string,
+  requestUrl: string,
+  fallBackToIndex: boolean
+) => getSafeStaticFilePath(staticPath, fallBackToIndex ? `/${index}` : requestUrl);
+
+const getStaticFileErrorStatusCode = (errorMessage: string, requestPath: string) =>
+  errorMessage === 'Range not satisfiable.' ? 416 : existsSync(requestPath) ? 500 : 404;
+
 export const createStaticFileProxy =
   (staticPath: string) => async (request: http.IncomingMessage, response: http.ServerResponse) => {
     if (!request.url) {
@@ -50,56 +135,36 @@ export const createStaticFileProxy =
       return;
     }
 
-    if (request.method === 'HEAD' || request.method === 'GET') {
-      const fallBackToIndex = !isFileAssetPath(request.url);
-      const requestPath = path.join(staticPath, fallBackToIndex ? index : request.url);
-      const { range = '' } = request.headers;
+    if (!isStaticFileProxyMethod(request.method)) {
+      return;
+    }
 
-      const readFile = async (requestPath: string, start?: number, end?: number) => {
-        const fileHandle = await fs.open(requestPath, 'r');
-        const { size } = await fileHandle.stat();
-        const readStart = start ?? 0;
-        const readEnd = end ?? Math.max(size - 1, 0);
-        const buffer = Buffer.alloc(readEnd - readStart + 1);
-        await fileHandle.read(buffer, 0, buffer.length, readStart);
-        await fileHandle.close();
-        return { buffer, totalFileSize: size };
-      };
+    const fallBackToIndex = !isFileAssetPath(request.url);
+    const requestPath = await getStaticFileRequestPath(staticPath, request.url, fallBackToIndex);
+    const { range = '' } = request.headers;
 
-      const setRangeHeaders = (
-        response: http.ServerResponse,
-        range: string,
-        totalFileSize: number
-      ) => {
-        if (range) {
-          const { start, end } = parseRange(range);
-          const readStart = start ?? 0;
-          const readEnd = end ?? totalFileSize - 1;
-          response.setHeader('Accept-Ranges', 'bytes');
-          response.setHeader('Content-Range', `bytes ${readStart}-${readEnd}/${totalFileSize}`);
-        }
-      };
+    if (!requestPath) {
+      response.writeHead(404).end();
+      return;
+    }
 
-      try {
-        const { start, end } = parseRange(range);
-        const { buffer, totalFileSize } = await readFile(requestPath, start, end);
-        response.setHeader('cache-control', fallBackToIndex ? noCache : maxAgeSevenDays);
-        response.setHeader('content-type', getMimeType(request.url));
-        setRangeHeaders(response, range, totalFileSize);
+    try {
+      const { start, end } = parseRange(range);
+      const { buffer, totalFileSize, readStart, readEnd } = await readFile(requestPath, start, end);
+      response.setHeader('cache-control', fallBackToIndex ? noCache : maxAgeSevenDays);
+      response.setHeader('content-type', getMimeType(request.url));
+      setRangeHeaders(response, range, { readStart, readEnd, totalFileSize });
 
-        response.setHeader('content-length', String(buffer.length));
-        response.writeHead(range ? 206 : 200);
-        response.end(buffer);
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        consoleLog.error(chalk.red(errorMessage));
+      response.setHeader('content-length', String(buffer.length));
+      response.writeHead(range ? 206 : 200);
+      response.end(buffer);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      consoleLog.error(chalk.red(errorMessage));
 
-        response.setHeader('content-type', getMimeType(request.url));
-        const statusCode =
-          errorMessage === 'Range not satisfiable.' ? 416 : existsSync(request.url) ? 500 : 404;
-        response.writeHead(statusCode);
-        response.end();
-      }
+      response.setHeader('content-type', getMimeType(request.url));
+      response.writeHead(getStaticFileErrorStatusCode(errorMessage, requestPath));
+      response.end();
     }
   };
 

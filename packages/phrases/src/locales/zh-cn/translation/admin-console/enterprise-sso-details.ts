@@ -11,6 +11,10 @@ const enterprise_sso_details = {
   custom_branding_title: '显示',
   custom_branding_description:
     '自定义在最终用户单点登录流程中显示的名称和标识。如果为空，则使用默认值。',
+  custom_branding_visibility_notice:
+    '除非在登录体验中关闭“在邮箱域名匹配前显示 SSO 连接器名称和标识”，否则任何打开登录页的人都可以看到显示名称和标识。请勿包含敏感信息。',
+  custom_branding_console_sso_visibility_notice:
+    '在邮箱域名匹配前，显示名称和标识可能会在 Console 登录页上公开可见。请勿包含敏感信息。',
   email_domain_field_name: '企业电子邮件域',
   email_domain_field_description:
     '拥有此电子邮件域的用户可以使用SSO进行身份验证。请验证该域名属于企业。',
@@ -108,6 +112,10 @@ const enterprise_sso_details = {
     'Entra ID（OIDC）连接器不返回 `email_verified` 声明，这意味着来自 Azure 的电子邮件地址不一定经过验证。默认情况下，Logto 将不会将未验证的电子邮件地址同步到用户配置文件。只有在你信任来自 Entra ID 目录的所有电子邮件地址时才启用此选项。',
   trust_unverified_email_tip_oidc:
     'OIDC 连接器可能不会返回 `email_verified` 声明，这意味着来自身份提供者的电子邮件地址不一定经过验证。默认情况下，Logto 不会将未验证的电子邮件地址同步到用户配置文件。只有在你信任来自身份提供者的所有电子邮件地址时才启用此选项。',
+  disable_email_sync: '禁用电子邮件同步',
+  disable_email_sync_label: '不将 IdP 的电子邮件用作主电子邮件或用于关联账户',
+  disable_email_sync_tip:
+    'SAML 断言不包含电子邮件验证状态。启用后，仍会读取上方映射的电子邮件属性，但 Logto 只会以 `unverifiedEmail` 将其保留在 SSO 身份中：不会保存为主电子邮件，也不会用它关联现有账户。首次登录时会创建一个没有电子邮件地址的新账户；如果已禁用注册，则会被拒绝。',
   offline_access: {
     label: '刷新访问令牌',
     description:

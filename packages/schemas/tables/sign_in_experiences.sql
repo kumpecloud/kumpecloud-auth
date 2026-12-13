@@ -2,7 +2,7 @@ create type sign_in_mode as enum ('SignIn', 'Register', 'SignInAndRegister');
 create type agree_to_terms_policy as enum ('Automatic', 'ManualRegistrationOnly', 'Manual');
 
 create table sign_in_experiences (
-  tenant_id varchar(21) not null
+  tenant_id varchar(64) not null
     references tenants (id) on update cascade on delete cascade,
   id varchar(21) not null,
   color jsonb /* @use Color */ not null,
@@ -18,14 +18,18 @@ create table sign_in_experiences (
   social_sign_in jsonb /* @use SocialSignIn */ not null default '{}'::jsonb,
   social_sign_in_connector_targets jsonb /* @use ConnectorTargets */ not null default '[]'::jsonb,
   sign_in_mode sign_in_mode not null default 'SignInAndRegister',
-  custom_css text,
-  custom_content jsonb /* @use CustomContent */ not null default '{}'::jsonb,
-  custom_ui_assets jsonb /* @use CustomUiAssets */,
-  custom_ui_csp jsonb /* @use CustomUiCsp */ not null default '{}'::jsonb,
+  custom_css text /* @capability code */,
+  custom_content jsonb /* @use CustomContent */ /* @capability code */ not null default '{}'::jsonb,
+  custom_ui_assets jsonb /* @use CustomUiAssets */ /* @capability code */,
+  custom_ui_csp jsonb /* @use CustomUiCsp */ /* @capability code */ not null default '{}'::jsonb,
+  cross_origin_opener_policy varchar(32) /* @use CrossOriginOpenerPolicy */ not null default 'unsafe-none',
   password_policy jsonb /* @use PartialPasswordPolicy */ not null default '{}'::jsonb,
   mfa jsonb /* @use Mfa */ not null default '{}'::jsonb,
   adaptive_mfa jsonb /* @use AdaptiveMfa */ not null default '{}'::jsonb,
+  trusted_device jsonb /* @use TrustedDevicePolicy */ not null default '{}'::jsonb,
   single_sign_on_enabled boolean not null default false,
+  /** Whether to expose SSO connector branding in the public sign-in experience before an email domain matches. */
+  sso_branding_before_email_match boolean not null default true,
   support_email text,
   support_website_url text,
   unknown_session_redirect_url text,

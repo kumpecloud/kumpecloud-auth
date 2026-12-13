@@ -1,5 +1,4 @@
 import { assert, conditional } from '@silverhand/essentials';
-import { HTTPError } from 'got';
 
 import type router from '@logto/cloud/routes';
 import type {
@@ -15,6 +14,7 @@ import {
   validateConfig,
   ConnectorError,
   ConnectorErrorCodes,
+  TemplateType,
 } from '@logto/connector-kit';
 
 import { defaultMetadata, emailEndpoint, usageEndpoint } from './constant.js';
@@ -30,7 +30,7 @@ const sendMessage =
     validateConfig(config, logtoEmailConfigGuard);
 
     const { companyInformation, senderName, appLogo } = config;
-    const { to, type, payload } = data;
+    const { to, type, payload, ip } = data;
 
     assert(getClient, new ConnectorError(ConnectorErrorCodes.NotImplemented));
     const client = await getClient();
@@ -47,12 +47,20 @@ const sendMessage =
               ...conditional(companyInformation && { companyInformation }),
               ...conditional(appLogo && { appLogo }),
             },
+            // Forward the IP for invitations only, where it is the Management API caller's. For
+            // other templates it is usually an end user's, which Logto Cloud does not need.
+            ...conditional(type === TemplateType.OrganizationInvitation && ip && { ip }),
           },
         },
       });
     } catch (error: unknown) {
-      if (error instanceof HTTPError) {
-        console.log('error');
+      // The hosted email service returns 429 once the tenant's usage cap is reached. Its cloud
+      // client throws an error carrying a numeric HTTP `status`; detect that structurally (rather
+      // than coupling to the client's error class) and convert it to a dedicated usage-limit
+      // ConnectorError, so the middleware maps it back to a 429 for the caller instead of an opaque
+      // 500. This is distinct from a rate limit — the cap persists until the quota resets or is raised.
+      if (error instanceof Error && 'status' in error && error.status === 429) {
+        throw new ConnectorError(ConnectorErrorCodes.UsageLimitExceeded);
       }
 
       throw error;

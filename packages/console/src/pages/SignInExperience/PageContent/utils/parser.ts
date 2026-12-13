@@ -202,20 +202,25 @@ export const sieFormDataParser = {
       },
     };
   },
-  toSignInExperience: (formData: SignInExperienceForm): SignInExperiencePageManagedData => {
+  toSignInExperience: (
+    formData: SignInExperienceForm,
+    {
+      isHideLogtoBrandingAvailable = true,
+      isCustomUiCspEnabled = false,
+    }: { isHideLogtoBrandingAvailable?: boolean; isCustomUiCspEnabled?: boolean } = {}
+  ): SignInExperiencePageManagedData => {
     const {
       branding,
       createAccountEnabled,
       signUp,
       customCss,
       customUiCsp,
+      crossOriginOpenerPolicy,
       hasConfiguredSignUpProfileFields,
       socialSignIn,
       hideLogtoBranding,
       ...rest
     } = formData;
-
-    const normalizedCustomUiCsp = normalizeCustomUiCspForSubmit(customUiCsp);
 
     return {
       ...rest,
@@ -229,11 +234,12 @@ export const sieFormDataParser = {
       signInMode: createAccountEnabled ? SignInMode.SignInAndRegister : SignInMode.SignIn,
       customCss: customCss?.length ? customCss : null,
       ...conditional(
-        Object.keys(normalizedCustomUiCsp).length > 0 && {
-          customUiCsp: normalizedCustomUiCsp,
+        isCustomUiCspEnabled && {
+          customUiCsp: normalizeCustomUiCspForSubmit(customUiCsp),
+          crossOriginOpenerPolicy,
         }
       ),
-      hideLogtoBranding,
+      ...conditional(isHideLogtoBrandingAvailable && { hideLogtoBranding }),
     };
   },
 };
@@ -261,11 +267,16 @@ export const sieFormDataParser = {
  * - `usernamePolicy`
  */
 export const signInExperienceToUpdatedDataParser = (
-  data: SignInExperience
+  data: SignInExperience,
+  {
+    isHideLogtoBrandingAvailable = true,
+    isCustomUiCspEnabled = false,
+  }: { isHideLogtoBrandingAvailable?: boolean; isCustomUiCspEnabled?: boolean } = {}
 ): SignInExperiencePageManagedData => {
   const {
     signUp,
     customUiCsp,
+    crossOriginOpenerPolicy,
     // Start: Remove the omitted fields from the data
     mfa,
     adaptiveMfa,
@@ -280,20 +291,19 @@ export const signInExperienceToUpdatedDataParser = (
     ...rest
   } = data;
 
-    const normalizedCustomUiCsp = normalizeCustomUiCspForSubmit(normalizeCustomUiCspForForm(customUiCsp));
-
-    return {
-      ...rest,
-      signUp: {
-        ...signUp,
-        secondaryIdentifiers: signUp.secondaryIdentifiers ?? [],
-      },
-      signUpProfileFields: rest.signUpProfileFields,
-      ...conditional(
-        Object.keys(normalizedCustomUiCsp).length > 0 && {
-          customUiCsp: normalizedCustomUiCsp,
-        }
-      ),
-      hideLogtoBranding,
-    };
+  return {
+    ...rest,
+    signUp: {
+      ...signUp,
+      secondaryIdentifiers: signUp.secondaryIdentifiers ?? [],
+    },
+    signUpProfileFields: rest.signUpProfileFields,
+    ...conditional(
+      isCustomUiCspEnabled && {
+        customUiCsp: normalizeCustomUiCspForSubmit(normalizeCustomUiCspForForm(customUiCsp)),
+        crossOriginOpenerPolicy,
+      }
+    ),
+    ...conditional(isHideLogtoBrandingAvailable && { hideLogtoBranding }),
+  };
 };

@@ -2,6 +2,8 @@ import {
   type Resource,
   type CreateResource,
   getManagementApiResourceIndicator,
+  SearchJointMode,
+  SearchMatchMode,
 } from '@logto/schemas';
 import { pickDefault } from '@logto/shared/esm';
 import { type Nullable } from '@silverhand/essentials';
@@ -14,8 +16,8 @@ import { createRequester } from '#src/utils/test-utils.js';
 const { jest } = import.meta;
 
 const resources = {
-  findTotalNumberOfResources: async () => ({ count: 10 }),
-  findAllResources: async (): Promise<Resource[]> => [mockResource],
+  findTotalNumberOfResources: jest.fn(async () => ({ count: 10 })),
+  findAllResources: jest.fn(async (): Promise<Resource[]> => [mockResource]),
   findResourceByIndicator: async (indicator: string): Promise<Nullable<Resource>> => {
     if (indicator === mockResource.indicator) {
       return mockResource;
@@ -39,7 +41,7 @@ const scopes = {
   findScopesByResourceId: async () => [mockScope],
   searchScopesByResourceId: async () => [mockScope],
   countScopesByResourceId: async () => ({ count: 1 }),
-  findScopesByResourceIds: async () => [],
+  findScopesByResourceIds: jest.fn(async () => []),
   insertScope: jest.fn(async () => mockScope),
   updateScopeById: jest.fn(async () => mockScope),
   deleteScopeById: jest.fn(),
@@ -69,6 +71,44 @@ describe('resource routes', () => {
     expect(response.header).toHaveProperty('total-number', '10');
   });
 
+  it('GET /resources?page=1&excludeManagementApis=true', async () => {
+    const response = await resourceRequest.get('/resources?page=1&excludeManagementApis=true');
+    expect(response.status).toEqual(200);
+    const expectedOptions = {
+      excludeManagementApis: true,
+      hasScopes: false,
+      excludeRoleId: undefined,
+      search: { matches: [], joint: SearchJointMode.Or, isCaseSensitive: false },
+    };
+    expect(resources.findTotalNumberOfResources).toHaveBeenLastCalledWith(expectedOptions);
+    expect(resources.findAllResources).toHaveBeenLastCalledWith(expectedOptions, 20, 0);
+  });
+
+  it('GET /resources with search, hasScopes, excludeRoleId, and includeScopes', async () => {
+    const response = await resourceRequest.get(
+      '/resources?page=1&hasScopes=true&excludeRoleId=role-1&includeScopes=true&search=%25foo%25'
+    );
+    expect(response.status).toEqual(200);
+    const expectedOptions = {
+      excludeManagementApis: false,
+      hasScopes: true,
+      excludeRoleId: 'role-1',
+      search: {
+        matches: [{ mode: SearchMatchMode.Like, field: undefined, values: ['%foo%'] }],
+        joint: SearchJointMode.Or,
+        isCaseSensitive: false,
+      },
+    };
+    expect(resources.findTotalNumberOfResources).toHaveBeenLastCalledWith(expectedOptions);
+    expect(resources.findAllResources).toHaveBeenLastCalledWith(expectedOptions, 20, 0);
+    expect(scopes.findScopesByResourceIds).toHaveBeenLastCalledWith([mockResource.id], 'role-1');
+  });
+
+  it('GET /resources returns 400 for invalid search parameters', async () => {
+    const response = await resourceRequest.get('/resources?mode=invalid');
+    expect(response.status).toEqual(400);
+  });
+
   it('GET /resources?includeScopes=true', async () => {
     const response = await resourceRequest.get('/resources?includeScopes=true');
     expect(response.status).toEqual(200);
@@ -77,7 +117,7 @@ describe('resource routes', () => {
 
   it('POST /resources', async () => {
     const name = 'user api';
-    const indicator = 'logto.dev/user';
+    const indicator = 'https://logto.dev/user';
     const accessTokenTtl = 60;
 
     const response = await resourceRequest
@@ -109,6 +149,12 @@ describe('resource routes', () => {
       'status',
       400
     );
+  });
+
+  it('POST /resources should throw when the indicator is not a valid URI', async () => {
+    await expect(
+      resourceRequest.post('/resources').send({ name: 'user api', indicator: 'not a uri' })
+    ).resolves.toHaveProperty('status', 400);
   });
 
   it('POST /resource should throw with duplicated indicator', async () => {

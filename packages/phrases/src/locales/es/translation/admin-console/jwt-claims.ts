@@ -40,6 +40,8 @@ const jwt_claims = {
   test_tab: 'Contexto de prueba',
   jwt_claims_description:
     'Los reclamos predeterminados se incluyen automáticamente en el JWT y no se pueden anular.',
+  reserved_claims_description:
+    '`acr`, `amr` y `auth_time` están reservados en los tokens de acceso de usuario: Logto siempre los deriva e ignora los reclamos personalizados que usan estas claves.',
   user_data: {
     title: 'Datos del usuario',
     subtitle:
@@ -59,6 +61,11 @@ const jwt_claims = {
     title: 'Contexto de la aplicación',
     subtitle:
       'Use el parámetro de entrada `context.application` para proporcionar la información de la aplicación asociada con el token.',
+  },
+  organization_data: {
+    title: 'Contexto de la organización',
+    subtitle:
+      'Use el parámetro de entrada `context.organization` para proporcionar la información de la organización objetivo, disponible solo para tokens de organización.',
   },
   token_data: {
     title: 'Datos del token',
@@ -100,6 +107,11 @@ const jwt_claims = {
     subtitle: 'Ajustar el token simulado y los datos de usuario para pruebas.',
     run_button: 'Ejecutar prueba',
     result_title: 'Resultado de prueba',
+  },
+  sandbox_warning: {
+    title: 'Los scripts se ejecutan con privilegios del servidor',
+    description:
+      'En Logto autoalojado, este script se ejecuta en el mismo entorno que Logto: puede leer variables de entorno del servidor y alcanzar servicios de tu red interna. No está aislado en un sandbox. Concede acceso a esta página solo a personas a las que confiarías el acceso al servidor.',
   },
   form_error: {
     invalid_json: 'Formato JSON no válido',

@@ -6,6 +6,9 @@ declare module 'oidc-provider' {
   }
 
   export interface Configuration {
-    allowWildcardRedirectUris?: boolean;
+    /** Byte limits per fetch purpose. Not declared by `@types/oidc-provider` 9.5.0. */
+    fetchResponseBodyLimits?: Partial<
+      Record<'client_id metadata document' | 'jwks_uri' | 'sector_identifier_uri', number>
+    >;
   }
 }

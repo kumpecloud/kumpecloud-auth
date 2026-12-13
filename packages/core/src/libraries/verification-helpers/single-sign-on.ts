@@ -5,6 +5,7 @@ import { validateRedirectUrl } from '@logto/core-kit';
 import {
   type EncryptedTokenSet,
   InteractionEvent,
+  SsoProviderType,
   type SupportedSsoConnector,
   type User,
   type UserSsoIdentity,
@@ -17,11 +18,11 @@ import { idpInitiatedSamlSsoSessionCookieName } from '#src/constants/index.js';
 import { EnvSet } from '#src/env-set/index.js';
 import RequestError from '#src/errors/RequestError/index.js';
 import { type HookContextManager } from '#src/libraries/hook/context-manager.js';
-import { type WithLogContext } from '#src/middleware/koa-audit-log.js';
+import { type LogEntry, type WithLogContext } from '#src/middleware/koa-audit-log.js';
 import OidcConnector from '#src/sso/OidcConnector/index.js';
 import SamlConnector from '#src/sso/SamlConnector/index.js';
 import { ssoConnectorFactories, type SingleSignOnConnectorSession } from '#src/sso/index.js';
-import { type ExtendedSocialUserInfo } from '#src/sso/types/saml.js';
+import { type ExtendedSocialUserInfo, samlConnectorConfigGuard } from '#src/sso/types/saml.js';
 import type TenantContext from '#src/tenants/TenantContext.js';
 import assertThat from '#src/utils/assert-that.js';
 import { safeParseUnknownJson } from '#src/utils/json.js';
@@ -44,6 +45,47 @@ export const authorizationUrlPayloadGuard = z.object({
 });
 type AuthorizationUrlPayload = z.infer<typeof authorizationUrlPayloadGuard>;
 
+/**
+ * Load and inject the SP signing credential when signed AuthnRequest is enabled for the SAML
+ * connector. Fails closed rather than falling back to unsigned: if no active key exists, stop
+ * sign-in with a friendly error and record connector-level detail in the audit log. No-op for
+ * every other connector type and for unsigned SAML connectors.
+ */
+const injectSamlSigningCredential = async (
+  connectorInstance: unknown,
+  connectorData: SupportedSsoConnector,
+  queries: TenantContext['queries'],
+  log: LogEntry
+) => {
+  if (!(connectorInstance instanceof SamlConnector)) {
+    return;
+  }
+
+  const parsedConfig = samlConnectorConfigGuard.safeParse(connectorData.config);
+
+  // A parse failure implies a broken connector config: the constructor parses the same guard and
+  // falls back to an undefined config, which throws on first config access before any request is
+  // sent — so returning here can never produce an unsigned request.
+  if (!parsedConfig.success || !parsedConfig.data.signAuthnRequest) {
+    return;
+  }
+
+  const signingKey = await queries.samlSsoConnectorSigningKeys.findActiveSigningKeyBySsoConnectorId(
+    connectorData.id
+  );
+
+  if (!signingKey) {
+    log.append({ ssoConnectorId: connectorData.id, reason: 'sp_signing_key_missing' });
+    throw new RequestError({ code: 'single_sign_on.sso_signing_unavailable', status: 500 });
+  }
+
+  // The private key is stored as plaintext PEM — used directly, no decryption involved.
+  connectorInstance.setServiceProviderSigningCredential({
+    certificate: signingKey.certificate,
+    privateKey: signingKey.privateKey,
+  });
+};
+
 export const getSsoAuthorizationUrl = async (
   ctx: WithLogContext,
   { provider, queries, envSet }: TenantContext,
@@ -62,7 +104,8 @@ export const getSsoAuthorizationUrl = async (
   });
 
   try {
-    // Will throw ConnectorError if the config is invalid
+    // May throw ConnectorError on an invalid config — at construction or deferred to first use
+    // (SAML connectors fall back to an undefined config and throw on first config access).
     const connectorInstance = new ssoConnectorFactories[providerName].constructor(
       connectorData,
       envSet.endpoint
@@ -118,6 +161,8 @@ export const getSsoAuthorizationUrl = async (
         }
       }
     }
+
+    await injectSamlSigningCredential(connectorInstance, connectorData, queries, log);
 
     return await connectorInstance.getAuthorizationUrl(
       { jti, ...payload, connectorId },
@@ -220,6 +265,44 @@ export const verifySsoIdentity = async (
   }
 };
 
+/**
+ * Whether the email's domain exactly matches one of the SSO connector's `domains`, ignoring case.
+ * An existing account is linked to an SSO identity by email only when this holds.
+ */
+export const isEmailInSsoConnectorDomains = (
+  { domains }: Pick<SupportedSsoConnector, 'domains'>,
+  email: string
+): boolean => {
+  const atIndex = email.lastIndexOf('@');
+
+  if (atIndex === -1) {
+    return false;
+  }
+
+  const domain = email.slice(atIndex + 1).toLowerCase();
+
+  return domains.some((item) => item.toLowerCase() === domain);
+};
+
+/**
+ * A SAML connector's issuer is the entity ID its owner configured, so a SAML sign-in may only
+ * resolve an SSO identity that was linked through the same connector.
+ */
+export const assertSsoIdentityMatchesConnector = (
+  { id, providerName }: Pick<SupportedSsoConnector, 'id' | 'providerName'>,
+  { ssoConnectorId }: Pick<UserSsoIdentity, 'ssoConnectorId'>
+) => {
+  assertThat(
+    ssoConnectorFactories[providerName].providerType !== SsoProviderType.SAML ||
+      ssoConnectorId === id,
+    new RequestError({
+      code: 'user.enterprise_sso_identity_not_exists',
+      status: 404,
+      ssoConnectorId: id,
+    })
+  );
+};
+
 // Remark:
 // The following functions are used in the legacy interaction single sign on routes only.
 // The SSO interaction flow will be handled in the latest experience APIs using the SSO verification record.
@@ -264,6 +347,8 @@ export const handleSsoAuthentication = async (
 
   // SignIn
   if (userSsoIdentity) {
+    assertSsoIdentityMatchesConnector(connectorData, userSsoIdentity);
+
     return signInWithSsoAuthentication(ctx, tenant, {
       connectorData,
       userSsoIdentity,
@@ -271,7 +356,10 @@ export const handleSsoAuthentication = async (
     });
   }
 
-  const user = userInfo.email && (await usersQueries.findUserByEmail(userInfo.email));
+  const user =
+    userInfo.email &&
+    isEmailInSsoConnectorDomains(connectorData, userInfo.email) &&
+    (await usersQueries.findUserByEmail(userInfo.email));
 
   // SignIn and link with existing user account with a same email
   if (user) {
@@ -429,6 +517,8 @@ export const registerWithSsoAuthentication = async (
   const { createLog } = ctx;
   const log = createLog(`Interaction.Register.Submit`);
   const { issuer, userInfo, connectorId } = ssoAuthentication;
+
+  await usersLibrary.checkIdentifierCollision({ primaryEmail: userInfo.email });
 
   // Only sync the name, avatar and email (conflict email account will be guarded ahead)
   const syncingProfile = {

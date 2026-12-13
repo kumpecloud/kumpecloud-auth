@@ -1,6 +1,7 @@
 /* eslint-disable complexity */
 import {
   InteractionEvent,
+  isVerificationCodeMfaFactor,
   MfaFactor,
   MfaPolicy,
   userMfaDataGuard,
@@ -12,7 +13,9 @@ import { type Context } from 'koa';
 import type { Provider } from 'oidc-provider';
 
 import RequestError from '#src/errors/RequestError/index.js';
+import { getAllUserEnabledMfaVerifications } from '#src/libraries/mfa.js';
 import {
+  isMfaRequiredByUser,
   isNoSkipMfaPolicy,
   isPromptOnlyAtSignInPolicy,
 } from '#src/libraries/sign-in-experience/mfa-policy.js';
@@ -29,6 +32,9 @@ import {
   type VerifiedSignInInteractionResult,
 } from '../types/index.js';
 import { storeInteractionResult } from '../utils/interaction.js';
+
+const filterSupportedMfaVerifications = (mfaVerifications: MfaVerification[]) =>
+  mfaVerifications.filter(({ type }) => !isVerificationCodeMfaFactor(type));
 
 export const verifyBindMfa = async (
   tenant: TenantContext,
@@ -69,10 +75,11 @@ export const verifyMfa = async (
       mfa: { factors, policy },
     },
   } = ctx;
-  const { accountId, verifiedMfa } = interaction;
+  const { accountId, verifiedMfa, bindMfas = [] } = interaction;
 
-  const { mfaVerifications, logtoConfig } = await tenant.queries.users.findUserById(accountId);
-  const availableUserVerifications = mfaVerifications
+  const user = await tenant.queries.users.findUserById(accountId);
+  const { mfaVerifications, logtoConfig } = user;
+  const availableUserVerifications = filterSupportedMfaVerifications(mfaVerifications)
     .filter((verification) => {
       // Only allow MFA that is configured in sign-in experience
       if (!factors.includes(verification.type)) {
@@ -110,20 +117,36 @@ export const verifyMfa = async (
       );
     });
 
-  if (availableUserVerifications.length > 0) {
+  // Email and phone code factors count here although this API cannot verify them; a user whose
+  // only factors are email or phone codes has to complete MFA through the Experience API.
+  const enabledFactors = getAllUserEnabledMfaVerifications(ctx.signInExperience.mfa, user);
+
+  if (enabledFactors.length > 0) {
     const mfaData = userMfaDataGuard.safeParse(logtoConfig[userMfaDataKey]);
     const skipMfaOnSignIn = mfaData.success ? mfaData.data.skipMfaOnSignIn : undefined;
-    const canSkipMfa = skipMfaOnSignIn && !isNoSkipMfaPolicy(policy);
+    const canSkipMfa =
+      skipMfaOnSignIn &&
+      // Skipping MFA on sign-in does not allow adding a factor without verifying an existing one
+      bindMfas.length === 0 &&
+      !isNoSkipMfaPolicy(policy) &&
+      !(await isMfaRequiredByUser(tenant.queries, ctx.signInExperience.mfa, {
+        id: accountId,
+        logtoConfig,
+      }));
 
     assertThat(
-      Boolean(canSkipMfa) || Boolean(verifiedMfa),
+      Boolean(canSkipMfa) || mfaVerifications.some(({ id }) => id === verifiedMfa?.id),
       new RequestError(
         {
           code: 'session.mfa.require_mfa_verification',
           status: 403,
         },
         {
-          availableFactors: availableUserVerifications.map(({ type }) => type),
+          // Code factors go last so that any factor this API can verify is listed first.
+          availableFactors: [
+            ...availableUserVerifications.map(({ type }) => type),
+            ...enabledFactors.filter((factor) => isVerificationCodeMfaFactor(factor)),
+          ],
         }
       )
     );
@@ -187,7 +210,7 @@ export const validateMandatoryBindMfa = async (
 
     // If the user has linked currently available MFA before
     const hasFactorInUser = availableFactors.some((factor) =>
-      mfaVerifications.some(({ type }) => type === factor)
+      filterSupportedMfaVerifications(mfaVerifications).some(({ type }) => type === factor)
     );
 
     // MFA is bound in current interaction or MFA is bound before, skip check
@@ -238,17 +261,18 @@ export const validateBindMfaBackupCode = async (
   if (event === InteractionEvent.SignIn) {
     const { accountId } = interaction;
     const { mfaVerifications } = await tenant.queries.users.findUserById(accountId);
+    const supportedVerifications = filterSupportedMfaVerifications(mfaVerifications);
 
     // Skip check if there is no new MFA and there is no existing MFA configured
     if (
       !bindMfas.some(({ type }) => type !== MfaFactor.BackupCode) &&
-      !mfaVerifications.some(({ type }) => type !== MfaFactor.BackupCode)
+      !supportedVerifications.some(({ type }) => type !== MfaFactor.BackupCode)
     ) {
       return interaction;
     }
 
     if (
-      mfaVerifications.some((verification) => {
+      supportedVerifications.some((verification) => {
         return (
           verification.type === MfaFactor.BackupCode &&
           verification.codes.some((code) => !code.usedAt)
@@ -275,8 +299,8 @@ export const validateBindMfaBackupCode = async (
     {
       code: 'session.mfa.backup_code_required',
     },
-    // Send backup codes to client, so that user can download them
-    { codes }
+    // Send backup codes to client, so that user can download them; `type` lets audit logs mask them
+    { type: MfaFactor.BackupCode, codes }
   );
 };
 /* eslint-enable complexity */

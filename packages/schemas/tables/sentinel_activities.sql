@@ -3,7 +3,7 @@ create type sentinel_action_result as enum ('Success', 'Failed');
 create type sentinel_decision as enum ('Undecided', 'Allowed', 'Blocked', 'Challenge');
 
 create table sentinel_activities (
-  tenant_id varchar(21) not null
+  tenant_id varchar(64) not null
     references tenants (id) on update cascade on delete cascade,
   id varchar(21) not null,
   /** The target that the action was performed on. */
@@ -33,3 +33,7 @@ create index sentinel_activities__target_type_target_hash
 
 create index sentinel_activities__target_type_target_hash_action_action_result_decision
   on sentinel_activities (tenant_id, target_type, target_hash, action, action_result, decision);
+
+/** Supports the cross-tenant retention prune of stale activity rows by age. */
+create index sentinel_activities__created_at
+  on sentinel_activities (created_at);

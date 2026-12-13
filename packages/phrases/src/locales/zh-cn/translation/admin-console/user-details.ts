@@ -68,8 +68,14 @@ const user_details = {
   },
   mfa: {
     field_name: '多因素认证',
+    require_mfa: '要求设置 MFA',
+    require_mfa_description: '该用户必须至少设置一个 MFA 因素才能完成登录，且无法跳过设置。',
     field_description: '该用户已启用 2 步认证因素。',
     name_column: '多因素认证',
+    implicit_factor_tip:
+      '该用户有已验证的邮箱或手机号码，因此无需设置即计为两步验证。如需仅计入已设置的用户，请在多因素认证页面修改“邮件/短信两步验证”。',
+    not_counted_factor_tip:
+      '该用户没有对应的主邮箱或主手机号码，或者此因素已在多因素认证页面关闭，因此它不计为两步验证。你可以移除它。',
     field_description_empty: '此用户尚未启用两步身份验证因素。',
     deletion_confirmation: '你正在删除现有的两步验证中的 <name/>。你确定要继续吗？',
   },
@@ -88,6 +94,11 @@ const user_details = {
   reactivate_user_reminder: '确定要重新启用该用户吗？这样做将允许该用户的任何登录尝试。',
   reactivate_action: '重新启用',
   user_reactivated: '用户已重新启用。',
+  unlock_user: '解锁用户',
+  unlock_user_reminder:
+    '确定要解锁该用户吗？此操作将清除因登录和安全验证失败而导致的所有锁定。仅在确认用户身份并确保没有未经授权的访问尝试后，才手动解锁。',
+  unlock_action: '解锁',
+  user_unlocked: '用户已解锁。',
   roles: {
     name_column: '用户角色',
     description_column: '描述',
@@ -168,7 +179,7 @@ const user_details = {
     access_created_at_column: '授权时间',
     revoke_access_title: '撤销访问权限？',
     revoke_access_description:
-      '此操作将撤销该应用在所有设备上访问此用户账户的权限。用户必须重新授权才能恢复访问。',
+      '此操作将撤销该应用在所有设备上访问此用户账户的权限。用户必须重新授权才能恢复访问。此前已签发的访问令牌可能在过期前仍然有效。',
   },
   connections: {
     title: '连接',

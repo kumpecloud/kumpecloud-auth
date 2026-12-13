@@ -1,5 +1,9 @@
 import {
   MfaFactor,
+  SentinelActionResult,
+  SentinelActivityAction,
+  SentinelActivityTargetType,
+  SentinelDecision,
   type BackupCodeVerificationPayload,
   type BindBackupCode,
   type BindBackupCodePayload,
@@ -9,9 +13,11 @@ import {
   type BindTotpPayload,
   type BindWebAuthn,
   type BindWebAuthnPayload,
+  type InteractionEvent,
   type MfaVerificationBackupCode,
   type MfaVerifications,
   type MfaVerificationTotp,
+  type Sentinel,
   type TotpVerificationPayload,
   type User,
   type VerifyMfaPayload,
@@ -20,8 +26,13 @@ import {
 } from '@logto/schemas';
 import { pick } from '@silverhand/essentials';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
+import { sha256 } from 'hash-wasm';
 
-import { validateTotpToken } from '#src/libraries/verification-helpers/totp-validation.js';
+import RequestError from '#src/errors/RequestError/index.js';
+import {
+  getTotpTokenTimeStep,
+  validateTotpToken,
+} from '#src/libraries/verification-helpers/totp-validation.js';
 import {
   verifyWebAuthnAuthentication,
   verifyWebAuthnRegistration,
@@ -29,8 +40,13 @@ import {
 import type { WithLogContext } from '#src/middleware/koa-audit-log.js';
 import type TenantContext from '#src/tenants/TenantContext.js';
 import assertThat from '#src/utils/assert-that.js';
+import { i18next } from '#src/utils/i18n.js';
 
 import type { AnonymousInteractionResult } from '../types/index.js';
+
+export type VerifyMfaPayloadVerificationResult = VerifyMfaResult & {
+  usedTimeStep?: number;
+};
 
 const verifyBindTotp = async (
   interactionStorage: AnonymousInteractionResult,
@@ -59,18 +75,60 @@ const findUserTotp = (
 const verifyTotp = async (
   mfaVerifications: User['mfaVerifications'],
   payload: TotpVerificationPayload
-): Promise<VerifyMfaResult> => {
+): Promise<VerifyMfaPayloadVerificationResult> => {
   const totp = findUserTotp(mfaVerifications);
 
   // Can not found totp verification, this is an invalid request, throw invalid code error anyway for security reason
   assertThat(totp, 'session.mfa.invalid_totp_code');
 
   const { code } = payload;
-  const { key, id, type } = totp;
+  const { key, id, type, lastUsedTimeStep } = totp;
+  const usedTimeStep = getTotpTokenTimeStep(key, code);
 
-  assertThat(validateTotpToken(key, code), 'session.mfa.invalid_totp_code');
+  assertThat(usedTimeStep !== undefined, 'session.mfa.invalid_totp_code');
+  assertThat(
+    lastUsedTimeStep === undefined || usedTimeStep > lastUsedTimeStep,
+    'session.mfa.invalid_totp_code'
+  );
 
-  return { type, id };
+  return { type, id, usedTimeStep };
+};
+
+const verifyTotpWithSentinel = async (
+  sentinel: Sentinel,
+  { userId, event }: { userId: string; event: InteractionEvent },
+  verificationPromise: Promise<VerifyMfaPayloadVerificationResult>
+): Promise<VerifyMfaPayloadVerificationResult> => {
+  const [result, error] = await (async () => {
+    try {
+      return [await verificationPromise, undefined];
+    } catch (error) {
+      return [undefined, error instanceof Error ? error : new Error(String(error))];
+    }
+  })();
+
+  // Same action and key as the Experience API TOTP route, so both APIs share one attempt count.
+  const [decision, decisionExpiresAt] = await sentinel.reportActivity({
+    targetType: SentinelActivityTargetType.User,
+    targetHash: await sha256(userId),
+    action: SentinelActivityAction.MfaTotp,
+    actionResult: error ? SentinelActionResult.Failed : SentinelActionResult.Success,
+    payload: { event },
+  });
+
+  if (decision === SentinelDecision.Blocked) {
+    const rtf = new Intl.RelativeTimeFormat([...i18next.languages]);
+    throw new RequestError({
+      code: 'session.verification_blocked_too_many_attempts',
+      relativeTime: rtf.format(Math.round((decisionExpiresAt - Date.now()) / 1000 / 60), 'minute'),
+    });
+  }
+
+  if (error) {
+    throw error;
+  }
+
+  return result;
 };
 
 const verifyBindWebAuthn = async (
@@ -102,13 +160,13 @@ const verifyBindWebAuthn = async (
   assertThat(verified, 'session.mfa.webauthn_verification_failed');
   assertThat(registrationInfo, 'session.mfa.webauthn_verification_failed');
 
-  const { credentialID, credentialPublicKey, counter } = registrationInfo;
+  const { id: credentialId, publicKey, counter } = registrationInfo.credential;
 
   return {
     type,
     rpId,
-    credentialId: credentialID,
-    publicKey: isoBase64URL.fromBuffer(credentialPublicKey),
+    credentialId,
+    publicKey: isoBase64URL.fromBuffer(publicKey),
     counter,
     agent: userAgent,
     transports: payload.response.transports ?? [],
@@ -215,11 +273,15 @@ export async function verifyMfaPayloadVerification(
     origin: string;
     accountId: string;
   }
-): Promise<VerifyMfaResult> {
+): Promise<VerifyMfaPayloadVerificationResult> {
   const user = await tenant.queries.users.findUserById(accountId);
 
   if (verifyMfaPayload.type === MfaFactor.TOTP) {
-    return verifyTotp(user.mfaVerifications, verifyMfaPayload);
+    return verifyTotpWithSentinel(
+      tenant.sentinel,
+      { userId: accountId, event: interactionStorage.event },
+      verifyTotp(user.mfaVerifications, verifyMfaPayload)
+    );
   }
 
   if (verifyMfaPayload.type === MfaFactor.WebAuthn) {

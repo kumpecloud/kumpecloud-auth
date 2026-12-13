@@ -10,6 +10,8 @@ import { useTranslation } from 'react-i18next';
 import DetailsForm from '@/components/DetailsForm';
 import FormCard from '@/components/FormCard';
 import UnsavedChangesAlertModal from '@/components/UnsavedChangesAlertModal';
+import FormField from '@/ds-components/FormField';
+import Switch from '@/ds-components/Switch';
 import useApi from '@/hooks/use-api';
 import {
   samlConnectorConfigGuard,
@@ -23,6 +25,7 @@ import { invalidConfigErrorCode, invalidMetadataErrorCode } from '../config';
 
 import SamlAttributeMapping from './SamlAttributeMapping';
 import SamlMetadataForm from './SamlMetadataForm';
+import SamlSigningKeySection from './SamlSigningKeySection';
 import SamlConnectorSpInfo from './ServiceProviderInfo/SamlConnectorSpInfo';
 import styles from './index.module.scss';
 
@@ -43,6 +46,7 @@ function SamlConnectorForm({ isDeleted, data, onUpdated }: Props) {
   const {
     formState: { isSubmitting, isDirty },
     handleSubmit,
+    register,
     reset,
     setError,
   } = methods;
@@ -52,10 +56,18 @@ function SamlConnectorForm({ isDeleted, data, onUpdated }: Props) {
   // Guard the config data
   const samlConnectorConfig = useMemo(() => {
     const result = samlConnectorConfigGuard.safeParse(config);
-    const { success } = result;
-    const guardedConfig = success ? result.data : undefined;
 
-    return guardedConfig;
+    if (!result.success) {
+      return;
+    }
+
+    // Normalize the toggles to real booleans: with an absent field the switch would compare
+    // `false` against `undefined` after toggling on and off again, leaving the form stuck dirty.
+    return {
+      ...result.data,
+      signAuthnRequest: Boolean(result.data.signAuthnRequest),
+      disableEmailSync: Boolean(result.data.disableEmailSync),
+    };
   }, [config]);
 
   // Guard the provider config data
@@ -131,12 +143,22 @@ function SamlConnectorForm({ isDeleted, data, onUpdated }: Props) {
           }}
         >
           <SamlConnectorSpInfo samlProviderConfig={samlProviderConfig} />
+          <SamlSigningKeySection connectorId={connectorId} />
         </FormCard>
         <FormCard
           title="enterprise_sso_details.attribute_mapping_title"
           description="enterprise_sso_details.attribute_mapping_description"
         >
           <SamlAttributeMapping samlProviderConfig={samlProviderConfig} />
+          <FormField
+            title="enterprise_sso_details.disable_email_sync"
+            tip={t('enterprise_sso_details.disable_email_sync_tip')}
+          >
+            <Switch
+              description="enterprise_sso_details.disable_email_sync_label"
+              {...register('disableEmailSync')}
+            />
+          </FormField>
         </FormCard>
       </DetailsForm>
       <UnsavedChangesAlertModal hasUnsavedChanges={!isDeleted && isDirty} />

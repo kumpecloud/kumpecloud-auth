@@ -68,8 +68,14 @@ const user_details = {
   },
   mfa: {
     field_name: '多重因素驗證',
+    require_mfa: '要求設定 MFA',
+    require_mfa_description: '此使用者必須至少設定一個 MFA 因素才能完成登入，且無法略過設定。',
     field_description: '這個使用者已啟用 2 步驗證因素。',
     name_column: '多重因素驗證',
+    implicit_factor_tip:
+      '此用戶有已驗證的電郵或電話號碼，因此無需設定即計為兩步驗證。如只想計入已設定的用戶，請在多重要素驗證頁面修改「電郵/SMS 兩步驗證」。',
+    not_counted_factor_tip:
+      '此用戶沒有對應的主要電郵或電話號碼，或此因素已在多重要素驗證頁面關閉，因此它不計為兩步驗證。你可以移除它。',
     field_description_empty: '此用戶尚未啟用兩步驟身份驗證因素。',
     deletion_confirmation: '你正在刪除現有的雙步驗證中的 <name/>。你確定要繼續嗎？',
   },
@@ -88,6 +94,11 @@ const user_details = {
   reactivate_user_reminder: '你確定要重新啟用該用戶？這樣做將允許該用戶的任何登錄嘗試。',
   reactivate_action: '重新啟用',
   user_reactivated: '用戶已重新啟用。',
+  unlock_user: '解鎖用戶',
+  unlock_user_reminder:
+    '確定要解鎖該用戶嗎？此操作將清除因登入和安全驗證失敗而導致的所有鎖定。僅在確認用戶身份並確保沒有未經授權的存取嘗試後，才手動解鎖。',
+  unlock_action: '解鎖',
+  user_unlocked: '用戶已解鎖。',
   roles: {
     name_column: '用戶角色',
     description_column: '描述',
@@ -169,7 +180,7 @@ const user_details = {
     access_created_at_column: '授權建立時間',
     revoke_access_title: '要撤銷存取權嗎？',
     revoke_access_description:
-      '此操作會撤銷該應用程式在所有裝置上存取此使用者帳戶的權限。使用者必須重新授權才能恢復存取。',
+      '此操作會撤銷該應用程式在所有裝置上存取此使用者帳戶的權限。使用者必須重新授權才能恢復存取。先前已簽發的存取權杖可能在過期前仍然有效。',
   },
   connections: {
     title: '連接',

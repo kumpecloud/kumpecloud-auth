@@ -12,6 +12,7 @@ import {
   type UserSsoIdentity,
 } from '../../db-entries/index.js';
 import { mfaFactorsGuard, type MfaFactors } from '../../foundations/index.js';
+import { classify } from '../../foundations/schema-classification.js';
 import { InteractionEvent } from '../interactions.js';
 import { GrantType } from '../oidc-config.js';
 import { scopeResponseGuard, type ScopeResponse } from '../scope.js';
@@ -39,7 +40,7 @@ import { accessTokenPayloadGuard, clientCredentialsPayloadGuard } from './oidc-p
 
 export const jwtCustomizerGuard = z.object({
   script: z.string(),
-  environmentVariables: z.record(z.string()).optional(),
+  environmentVariables: z.record(classify(z.string(), { type: 'credential' })).optional(),
   contextSample: jsonObjectGuard.optional(),
   blockIssuanceOnError: z.boolean().optional(),
 });
@@ -173,6 +174,24 @@ export const jwtCustomizerApplicationContextGuard = Applications.guard.omit({
   secret: true,
 });
 
+/**
+ * The target organization context for organization (API resource) access tokens.
+ *
+ * Only populated when the token is being issued for a specific organization (i.e. the
+ * `organization_id` request parameter is present), letting the customizer attach per-org
+ * claims without embedding every organization the user belongs to.
+ */
+export const jwtCustomizerOrganizationContextGuard = Organizations.guard.pick({
+  id: true,
+  name: true,
+  description: true,
+  customData: true,
+});
+
+export type JwtCustomizerOrganizationContext = z.infer<
+  typeof jwtCustomizerOrganizationContextGuard
+>;
+
 export const accessTokenJwtCustomizerGuard = jwtCustomizerGuard
   .extend({
     // Use partial token guard since users customization may not rely on all fields.
@@ -183,6 +202,7 @@ export const accessTokenJwtCustomizerGuard = jwtCustomizerGuard
         grant: jwtCustomizerGrantContextGuard.partial().optional(),
         interaction: jwtCustomizerUserInteractionContextGuard.partial().optional(),
         application: jwtCustomizerApplicationContextGuard.partial().optional(),
+        organization: jwtCustomizerOrganizationContextGuard.partial().optional(),
       })
       .optional(),
   })
@@ -263,7 +283,7 @@ export enum CustomJwtErrorCode {
   AccessDenied = 'AccessDenied',
   /** General JWT customizer error,
    * this is the fallback custom jwt error code
-   * for any internal error thrown by the JWT customizer (localVM, azure function, or CF worker).
+   * for any internal error thrown by the JWT customizer on any runtime.
    */
   General = 'General',
 }

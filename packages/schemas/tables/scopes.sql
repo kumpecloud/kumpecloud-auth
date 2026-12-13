@@ -1,7 +1,7 @@
 /* init_order = 2 */
 
 create table scopes (
-  tenant_id varchar(21) not null
+  tenant_id varchar(64) not null
     references tenants (id) on update cascade on delete cascade,
   id varchar(21) not null,
   resource_id varchar(21) not null
@@ -15,4 +15,8 @@ create table scopes (
 );
 
 create index scopes__id
+  on scopes (tenant_id, id);
+
+/** Supports tenant-aware foreign keys from tenant-owned scope relations. */
+create unique index scopes__tenant_id_id
   on scopes (tenant_id, id);

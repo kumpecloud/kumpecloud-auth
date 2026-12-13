@@ -17,7 +17,14 @@ import {
   resolveAMemberUserIdentity,
   truncateRoleDescription,
 } from '@logto/plugin-amember-sync';
-import { RoleType, Roles, Users, type Role } from '@logto/schemas';
+import {
+  RoleType,
+  Roles,
+  Users,
+  UsersPasswordEncryptionMethod,
+  type JsonObject,
+  type Role,
+} from '@logto/schemas';
 import { generateStandardId } from '@logto/shared';
 import { sql } from '@silverhand/slonik';
 
@@ -105,7 +112,11 @@ export const createAMemberSyncContext = (
       return {};
     }
 
-    return buildUserPasswordPayload(imported);
+    return buildUserPasswordPayload({
+      passwordEncrypted: imported.passwordEncrypted,
+      passwordEncryptionMethod:
+        imported.passwordEncryptionMethod as UsersPasswordEncryptionMethod,
+    });
   };
 
   return {
@@ -143,7 +154,7 @@ export const createAMemberSyncContext = (
         name: user.name,
         profile: buildAMemberUserProfile(user),
         ...(primaryPhone && { primaryPhone }),
-        customData: buildAMemberCustomData(user),
+        customData: buildAMemberCustomData(user) as JsonObject,
         ...buildAMemberSuspensionUpdate(user),
         ...buildPasswordPayload(user),
       });
@@ -182,8 +193,8 @@ export const createAMemberSyncContext = (
         ...buildAMemberPhoneUpdate(user),
         customData: buildAMemberCustomData(
           user,
-          (existing?.customData ?? {}) as Record<string, unknown>
-        ),
+          (existing?.customData ?? {}) as NonNullable<Parameters<typeof buildAMemberCustomData>[1]>
+        ) as JsonObject,
         ...suspensionUpdate,
         ...passwordPayload,
       });

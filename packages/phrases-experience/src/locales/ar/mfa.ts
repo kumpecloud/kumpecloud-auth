@@ -20,7 +20,7 @@ const mfa = {
   send_to_phone: 'إرسال إلى {{identifier}}',
   onboarding: 'تشغيل التحقق بخطوتين',
   onboarding_description:
-    'احمِ حسابك بالتحقق بخطوتين. اختر طريقة أو أكثر: مفتاح المرور، تطبيق المصادقة (OTP)، رمز التحقق عبر الرسائل القصيرة، أو رموز النسخ الاحتياطي.',
+    'احمِ حسابك بالتحقق بخطوتين. اختر طريقة أو أكثر للتحقق من هويتك عند تسجيل الدخول.',
   enable_mfa: 'تفعيل التحقق بخطوتين',
   add_mfa_factors: 'إضافة التحقق من خطوتين',
   add_mfa_description: 'تم تمكين التحقق من خطوتين. حدد طريقة التحقق الثانية لتسجيل الدخول الآمن.',
@@ -68,9 +68,16 @@ const mfa = {
   verify_via_passkey: 'التحقق عبر مفتاح المرور',
   verify_via_passkey_description:
     'استخدم مفتاح المرور للتحقق من خلال كلمة المرور الخاصة بجهازك أو البيومتريات ، أو مسح رمز الاستجابة السريعة ، أو استخدام مفتاح الأمان USB مثل YubiKey.',
+  trust_this_device_title: 'الوثوق بهذا الجهاز',
+  trust_this_device_description:
+    'يمكنك تخطي التحقق متعدد العوامل على هذا الجهاز عند تسجيل الدخول لاحقًا.',
+  trust_this_device_one: 'الوثوق بهذا الجهاز لمدة يوم واحد',
+  trust_this_device_two: 'الوثوق بهذا الجهاز لمدة يومين',
+  trust_this_device_few: 'الوثوق بهذا الجهاز لمدة {{count}} أيام',
+  trust_this_device_many: 'الوثوق بهذا الجهاز لمدة {{count}} يومًا',
+  trust_this_device_other: 'الوثوق بهذا الجهاز لمدة {{count}} يوم',
   secret_key_copied: 'تم نسخ المفتاح السري.',
   backup_code_copied: 'تم نسخ رمز النسخ الاحتياطي.',
-  webauthn_not_ready: 'WebAuthn غير جاهز حاليًا. يرجى المحاولة مرة أخرى لاحقًا.',
   webauthn_not_supported: 'WebAuthn غير مدعوم في هذا المتصفح.',
   webauthn_failed_to_create: 'فشل في الإنشاء. يرجى المحاولة مرة أخرى.',
   webauthn_failed_to_verify: 'فشل التحقق. يرجى المحاولة مرة أخرى.',

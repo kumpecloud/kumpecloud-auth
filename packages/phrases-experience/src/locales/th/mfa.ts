@@ -20,7 +20,7 @@ const mfa = {
   send_to_phone: 'ส่งไปที่ {{identifier}}',
   onboarding: 'เปิดการยืนยันแบบ 2 ขั้นตอน',
   onboarding_description:
-    'ปกป้องบัญชีของคุณด้วยการยืนยันแบบ 2 ขั้นตอน เลือกหนึ่งวิธีหรือมากกว่า: พาสคีย์ แอปยืนยันตัวตน (OTP) รหัสยืนยัน SMS หรือรหัสสำรอง',
+    'ปกป้องบัญชีของคุณด้วยการยืนยันแบบ 2 ขั้นตอน เลือกหนึ่งวิธีหรือมากกว่าเพื่อยืนยันตัวตนเมื่อลงชื่อเข้าใช้',
   enable_mfa: 'เปิดใช้งานการยืนยันแบบ 2 ขั้นตอน',
   add_mfa_factors: 'เพิ่มการยืนยันแบบ 2 ขั้นตอน',
   add_mfa_description:
@@ -68,9 +68,16 @@ const mfa = {
   verify_via_passkey: 'ยืนยันผ่านรหัสผ่านดิจิทัล',
   verify_via_passkey_description:
     'ใช้รหัสผ่านดิจิทัลเพื่อยืนยันโดยรหัสผ่านอุปกรณ์หรือไบโอเมตริกซ์ สแกน QR หรือใช้กุญแจความปลอดภัย USB เช่น YubiKey',
+  trust_this_device_title: 'เชื่อถืออุปกรณ์นี้',
+  trust_this_device_description:
+    'คุณสามารถข้ามการยืนยัน MFA บนอุปกรณ์นี้ในการลงชื่อเข้าใช้ครั้งต่อไปได้',
+  trust_this_device_one: 'เชื่อถืออุปกรณ์นี้เป็นเวลา {{count}} วัน',
+  trust_this_device_two: 'เชื่อถืออุปกรณ์นี้เป็นเวลา {{count}} วัน',
+  trust_this_device_few: 'เชื่อถืออุปกรณ์นี้เป็นเวลา {{count}} วัน',
+  trust_this_device_many: 'เชื่อถืออุปกรณ์นี้เป็นเวลา {{count}} วัน',
+  trust_this_device_other: 'เชื่อถืออุปกรณ์นี้เป็นเวลา {{count}} วัน',
   secret_key_copied: 'คัดลอกคีย์ลับแล้ว',
   backup_code_copied: 'คัดลอกรหัสสำรองแล้ว',
-  webauthn_not_ready: 'WebAuthn ยังไม่พร้อม กรุณาลองใหม่อีกครั้งภายหลัง',
   webauthn_not_supported: 'เบราว์เซอร์นี้ไม่รองรับ WebAuthn',
   webauthn_failed_to_create: 'สร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
   webauthn_failed_to_verify: 'ยืนยันไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',

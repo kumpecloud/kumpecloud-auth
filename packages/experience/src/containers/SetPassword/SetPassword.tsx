@@ -20,6 +20,8 @@ type Props = {
   readonly onSubmit: (password: string) => Promise<void>;
   readonly errorMessage?: string;
   readonly clearErrorMessage?: () => void;
+  /** Whether the password is being set in a reset password flow. */
+  readonly isForgotPassword?: boolean;
 };
 
 type FieldState = {
@@ -33,6 +35,7 @@ const SetPassword = ({
   onSubmit,
   errorMessage,
   clearErrorMessage,
+  isForgotPassword,
 }: Props) => {
   const { t } = useTranslation();
 
@@ -68,7 +71,7 @@ const SetPassword = ({
 
   return (
     <form className={classNames(styles.form, className)} onSubmit={onSubmitHandler}>
-      <HiddenIdentifierInput />
+      <HiddenIdentifierInput isForgotPassword={isForgotPassword} />
       <InputField
         className={styles.inputField}
         type={showPassword ? 'text' : 'password'}
@@ -84,6 +87,7 @@ const SetPassword = ({
         isSuffixFocusVisible={!!watch('newPassword')}
         suffix={
           <IconButton
+            aria-label={t('action.clear')}
             onClick={() => {
               resetField('newPassword');
             }}
@@ -106,6 +110,7 @@ const SetPassword = ({
         isSuffixFocusVisible={!!watch('confirmPassword')}
         suffix={
           <IconButton
+            aria-label={t('action.clear')}
             onClick={() => {
               resetField('confirmPassword');
             }}

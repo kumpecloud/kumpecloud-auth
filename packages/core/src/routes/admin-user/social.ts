@@ -1,6 +1,7 @@
 import { notImplemented } from '@logto/cli/lib/connector/consts.js';
 import {
   ConnectorType,
+  ManagementApiScope,
   identityGuard,
   identitiesGuard,
   userProfileResponseGuard,
@@ -11,7 +12,9 @@ import { object, record, string, unknown } from 'zod';
 
 import RequestError from '#src/errors/RequestError/index.js';
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import assertThat from '#src/utils/assert-that.js';
+import { assertNoAuthorizationError } from '#src/utils/connectors/authorization-error.js';
 import { desensitizeTokenSetSecret } from '#src/utils/secret-encryption.js';
 import { transpileUserProfileResponse } from '#src/utils/user.js';
 
@@ -79,7 +82,7 @@ export default function adminUserSocialRoutes<T extends ManagementApiRouter>(
         connectorData: record(string(), unknown()),
       }),
       response: identitiesGuard,
-      status: [200, 404, 422],
+      status: [200, 401, 404, 422],
     }),
     async (ctx, next) => {
       const {
@@ -107,6 +110,8 @@ export default function adminUserSocialRoutes<T extends ManagementApiRouter>(
        * Same as above, passing `notImplemented` only works for connectors not relying on session storage.
        * E.g. Google and GitHub
        */
+      assertNoAuthorizationError(connectorData);
+
       const socialUserInfo = await connector.getUserInfo(connectorData, notImplemented);
 
       assertThat(
@@ -162,6 +167,7 @@ export default function adminUserSocialRoutes<T extends ManagementApiRouter>(
 
   router.get(
     '/users/:userId/identities/:target',
+    koaManagementApiPermission(ManagementApiScope.ReadUsers),
     koaGuard({
       params: object({ userId: string(), target: string() }),
       query: object({

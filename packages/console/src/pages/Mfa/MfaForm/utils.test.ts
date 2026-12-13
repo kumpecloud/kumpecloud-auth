@@ -1,4 +1,9 @@
-import { MfaFactor, MfaPolicy, OrganizationRequiredMfaPolicy } from '@logto/schemas';
+import {
+  MfaFactor,
+  MfaPolicy,
+  MfaVerificationCodeEnrollment,
+  OrganizationRequiredMfaPolicy,
+} from '@logto/schemas';
 
 import { type MfaConfigForm } from '../types';
 
@@ -18,8 +23,12 @@ const baseForm: MfaConfigForm = {
   backupCodeEnabled: false,
   emailVerificationCodeEnabled: false,
   phoneVerificationCodeEnabled: false,
+  verificationCodeEnrollment: MfaVerificationCodeEnrollment.Implicit,
   organizationRequiredMfaPolicy: undefined,
+  additionalBindingSuggestionEnabled: true,
   adaptiveMfaEnabled: false,
+  trustedDeviceEnabled: false,
+  trustedDeviceDurationDays: 30,
 };
 
 test('maps adaptive MFA enablement into form state', () => {
@@ -39,6 +48,19 @@ test('defaults adaptive MFA to false when missing', () => {
   });
 
   expect(formState.adaptiveMfaEnabled).toBe(false);
+  expect(formState.trustedDeviceEnabled).toBe(false);
+  expect(formState.trustedDeviceDurationDays).toBe(30);
+});
+
+test('maps trusted-device policy into form state', () => {
+  const formState = convertMfaConfigToForm(
+    { policy: MfaPolicy.NoPrompt, factors: [MfaFactor.TOTP] },
+    undefined,
+    { enabled: true, durationDays: 90 }
+  );
+
+  expect(formState.trustedDeviceEnabled).toBe(true);
+  expect(formState.trustedDeviceDurationDays).toBe(90);
 });
 
 test('normalizes setup prompt to adaptive policy when adaptive MFA is enabled', () => {
@@ -50,7 +72,7 @@ test('normalizes setup prompt to adaptive policy when adaptive MFA is enabled', 
   expect(formState.setUpPrompt).toBe(MfaPolicy.PromptAtSignInAndSignUpMandatory);
 });
 
-test('builds payload with adaptive MFA regardless of dev feature flag', () => {
+test('builds payload with adaptive MFA and trusted-device policy', () => {
   const payload = buildMfaPatchPayload({ ...baseForm, adaptiveMfaEnabled: true });
 
   expect(payload).toEqual({
@@ -59,6 +81,51 @@ test('builds payload with adaptive MFA regardless of dev feature flag', () => {
       factors: [MfaFactor.TOTP],
     },
     adaptiveMfa: { enabled: true },
+    trustedDevice: { enabled: false, durationDays: 30 },
+  });
+});
+
+test('round-trips the tenant switch for the additional MFA factor suggestion', () => {
+  const skipped = convertMfaConfigToForm({
+    policy: MfaPolicy.Mandatory,
+    factors: [MfaFactor.TOTP],
+    skipAdditionalBindingSuggestion: true,
+  });
+  expect(skipped.additionalBindingSuggestionEnabled).toBe(false);
+  expect(buildMfaPatchPayload(skipped).mfa.skipAdditionalBindingSuggestion).toBe(true);
+
+  const suggested = convertMfaConfigToForm({ policy: MfaPolicy.Mandatory, factors: [] });
+  expect(suggested.additionalBindingSuggestionEnabled).toBe(true);
+  expect(buildMfaPatchPayload(suggested).mfa).not.toHaveProperty('skipAdditionalBindingSuggestion');
+});
+
+test('round-trips the email and phone MFA enrollment mode', () => {
+  const explicit = convertMfaConfigToForm({
+    policy: MfaPolicy.NoPrompt,
+    factors: [MfaFactor.EmailVerificationCode],
+    verificationCodeEnrollment: MfaVerificationCodeEnrollment.Explicit,
+  });
+  expect(buildMfaPatchPayload(explicit).mfa.verificationCodeEnrollment).toBe(
+    MfaVerificationCodeEnrollment.Explicit
+  );
+
+  const implicit = convertMfaConfigToForm({
+    policy: MfaPolicy.NoPrompt,
+    factors: [MfaFactor.EmailVerificationCode],
+  });
+  expect(implicit.verificationCodeEnrollment).toBe(MfaVerificationCodeEnrollment.Implicit);
+  expect(buildMfaPatchPayload(implicit).mfa).not.toHaveProperty('verificationCodeEnrollment');
+});
+
+test('includes configured trusted-device policy', () => {
+  expect(
+    buildMfaPatchPayload({
+      ...baseForm,
+      trustedDeviceEnabled: true,
+      trustedDeviceDurationDays: 365,
+    })
+  ).toMatchObject({
+    trustedDevice: { enabled: true, durationDays: 365 },
   });
 });
 
@@ -75,6 +142,7 @@ test('filters organization-required MFA policy when adaptive MFA is enabled', ()
       factors: [MfaFactor.TOTP],
     },
     adaptiveMfa: { enabled: true },
+    trustedDevice: { enabled: false, durationDays: 30 },
   });
 });
 
@@ -92,6 +160,7 @@ test('filters hidden prompt policies when mandatory MFA is selected', () => {
       factors: [MfaFactor.TOTP],
     },
     adaptiveMfa: { enabled: false },
+    trustedDevice: { enabled: false, durationDays: 30 },
   });
 });
 
@@ -170,5 +239,6 @@ test.each([
     adaptiveMfa: {
       enabled: expectedAdaptiveMfaEnabled,
     },
+    trustedDevice: { enabled: false, durationDays: 30 },
   });
 });

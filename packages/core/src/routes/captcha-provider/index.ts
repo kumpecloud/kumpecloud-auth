@@ -1,7 +1,8 @@
-import { CaptchaProviders, captchaConfigGuard } from '@logto/schemas';
+import { CaptchaProviders, ManagementApiScope, captchaConfigGuard } from '@logto/schemas';
 import { z } from 'zod';
 
 import koaGuard from '#src/middleware/koa-guard.js';
+import koaManagementApiPermission from '#src/middleware/koa-management-api-permission.js';
 import { koaQuotaGuard } from '#src/middleware/koa-quota-guard.js';
 
 import RequestError from '../../errors/RequestError/index.js';
@@ -15,8 +16,10 @@ export default function captchaProviderRoutes<T extends ManagementApiRouter>(
   const { findCaptchaProvider, upsertCaptchaProvider, deleteCaptchaProvider } =
     queries.captchaProviders;
   const { updateDefaultSignInExperience } = queries.signInExperiences;
+
   router.get(
     '/captcha-provider',
+    koaManagementApiPermission(ManagementApiScope.ReadTenantSettings),
     koaGuard({
       response: CaptchaProviders.guard,
       status: [200, 404],

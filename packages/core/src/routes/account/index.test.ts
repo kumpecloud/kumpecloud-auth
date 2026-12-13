@@ -10,13 +10,7 @@ const { jest } = import.meta;
 const { mockEsmWithActual } = createMockUtils(jest);
 const mockValidatePassword = jest.fn();
 
-await mockEsmWithActual('./email-and-phone.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./grants.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./identities.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./logto-config.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./mfa-verifications.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./sessions.js', () => ({ default: jest.fn() }));
-await mockEsmWithActual('./third-party-tokens.js', () => ({ default: jest.fn() }));
+// Register this mock before other account modules load the real validator through verification imports.
 await mockEsmWithActual('../experience/classes/libraries/password-validator.js', () => ({
   PasswordValidator: class {
     public async validatePassword(...args: unknown[]) {
@@ -24,6 +18,14 @@ await mockEsmWithActual('../experience/classes/libraries/password-validator.js',
     }
   },
 }));
+
+await mockEsmWithActual('./email-and-phone.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./grants.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./identities.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./logto-config.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./mfa-verifications.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./sessions.js', () => ({ default: jest.fn() }));
+await mockEsmWithActual('./third-party-tokens.js', () => ({ default: jest.fn() }));
 
 await mockEsmWithActual('#src/libraries/user.utils.js', () => ({
   encryptUserPassword: jest.fn().mockResolvedValue({
@@ -56,6 +58,8 @@ const mockedQueries = {
         deleteAccountUrl: null,
         customCss: null,
         profileFields: [],
+        gravatarEnabled: false,
+        maximumAuthenticationAgeInSeconds: 600,
       })
     ),
   },
