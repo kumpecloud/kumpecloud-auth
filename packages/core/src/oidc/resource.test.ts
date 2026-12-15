@@ -133,6 +133,26 @@ describe('resolveIsThirdPartyApplication()', () => {
 describe('Management API organization-role scope isolation', () => {
   const managementApiIndicator = getManagementApiResourceIndicator('default');
 
+  it('still loads organization scopes for customer APIs on the kumpe.app host', async () => {
+    const querySpy = jest.fn(async () => createMockQueryResult([]));
+    const pool = createMockPool({ query: querySpy });
+    const userRoleRelations = new UserRoleRelationQueries(pool, 'default');
+    const appRoleRelations = new ApplicationRoleRelationQueries(pool, 'default');
+
+    await userRoleRelations.getUserResourceScopes(
+      'user-1',
+      'https://mallowanceviewer.kumpe.app/api',
+      'org-1'
+    );
+    await appRoleRelations.getApplicationResourceScopes(
+      'org-1',
+      'm2m-app',
+      'https://mallowanceviewer.kumpe.app/api'
+    );
+
+    expect(querySpy).toHaveBeenCalled();
+  });
+
   it('short-circuits organization role resource scope queries for Management API indicators', async () => {
     const querySpy = jest.fn(async () => createMockQueryResult([]));
     const pool = createMockPool({ query: querySpy });
@@ -179,16 +199,27 @@ describe('findResourceScopes Management API flag-off filtering and M2M union', (
     const tenant = new MockTenant(undefined, undefined, undefined, {
       applications: { findApplicationScopesForResourceIndicator },
     });
+    const tenantManagementApiIndicator = getManagementApiResourceIndicator(tenant.id);
 
     await expect(
       findResourceScopes({
         queries: tenant.queries,
         libraries: tenant.libraries,
         applicationId: 'm2m-app',
-        indicator: managementApiIndicator,
+        indicator: tenantManagementApiIndicator,
         findFromOrganizations: false,
       })
     ).resolves.toEqual([allScope, legacyCustomScope]);
+
+    await expect(
+      findResourceScopes({
+        queries: tenant.queries,
+        libraries: tenant.libraries,
+        applicationId: 'm2m-app',
+        indicator: 'https://mallowanceviewer.kumpe.app/api',
+        findFromOrganizations: false,
+      })
+    ).resolves.toEqual([allScope, legacyCustomScope, readUsersScope, readRolesScope]);
 
     await expect(
       findResourceScopes({

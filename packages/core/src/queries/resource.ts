@@ -1,11 +1,5 @@
 import type { Resource, CreateResource } from '@logto/schemas';
-import {
-  managementApiIndicatorPattern,
-  Resources,
-  RolesScopes,
-  Scopes,
-  SearchJointMode,
-} from '@logto/schemas';
+import { Resources, RolesScopes, Scopes, SearchJointMode } from '@logto/schemas';
 import type { CommonQueryMethods, SqlSqlToken } from '@silverhand/slonik';
 import { sql } from '@silverhand/slonik';
 
@@ -15,6 +9,10 @@ import { buildInsertIntoWithPool } from '#src/database/insert-into.js';
 import { buildUpdateWhereWithPool } from '#src/database/update-where.js';
 import { EnvSet } from '#src/env-set/index.js';
 import { DeletionError, UpdateError } from '#src/errors/SlonikError/index.js';
+import {
+  sqlExcludesManagementApiIndicator,
+  sqlMatchesManagementApiIndicator,
+} from '#src/utils/management-api-indicator-sql.js';
 import { fineGrainedManagementApiScopeNames } from '#src/utils/resource.js';
 import type { Search } from '#src/utils/search.js';
 import { buildConditionsFromSearch } from '#src/utils/search.js';
@@ -41,13 +39,13 @@ export type ResourceQueryOptions = {
   search?: Search;
 };
 
-const buildHiddenManagementApiScopeExclusion = () =>
+const buildHiddenManagementApiScopeExclusion = (tenantId?: string) =>
   conditionalSql(
     // Fine-grained Management API access: hide unreleased built-in Management API scopes when dev features are off.
     !EnvSet.values.isDevFeaturesEnabled,
     () => sql`
       and not (
-        ${resources.fields.indicator} ~ ${managementApiIndicatorPattern}
+        ${sqlMatchesManagementApiIndicator(resources.fields.indicator, tenantId)}
         and ${scopes.fields.name} = any(${sql.array(fineGrainedManagementApiScopeNames, 'varchar')})
       )
     `
@@ -66,7 +64,11 @@ const buildAssignableScopeExclusion = (excludeRoleId?: string) =>
     `
   );
 
-const buildResourceSearchConditions = (search: Search, excludeRoleId?: string) => {
+const buildResourceSearchConditions = (
+  search: Search,
+  excludeRoleId?: string,
+  tenantId?: string
+) => {
   const conditions = search.matches.map((match) => {
     if (match.field) {
       return buildConditionsFromSearch({ ...search, matches: [match] }, resourceSearchFields);
@@ -86,7 +88,7 @@ const buildResourceSearchConditions = (search: Search, excludeRoleId?: string) =
       from ${scopes.table}
       where ${scopes.fields.resourceId} = ${resources.fields.id}
       and ${scopeCondition}
-      ${buildHiddenManagementApiScopeExclusion()}
+      ${buildHiddenManagementApiScopeExclusion(tenantId)}
       ${buildAssignableScopeExclusion(excludeRoleId)}
     ))`;
   });
@@ -96,15 +98,13 @@ const buildResourceSearchConditions = (search: Search, excludeRoleId?: string) =
   return sql`(${sql.join(conditions, jointSql)})`;
 };
 
-const buildResourceConditions = ({
-  excludeManagementApis,
-  hasScopes,
-  excludeRoleId,
-  search,
-}: ResourceQueryOptions = {}) => {
+const buildResourceConditions = (
+  { excludeManagementApis, hasScopes, excludeRoleId, search }: ResourceQueryOptions = {},
+  tenantId?: string
+) => {
   const conditions: SqlSqlToken[] = [
     ...(excludeManagementApis
-      ? [sql`${fields.indicator} !~ ${managementApiIndicatorPattern}`]
+      ? [sqlExcludesManagementApiIndicator(fields.indicator, tenantId)]
       : []),
     ...(hasScopes
       ? [
@@ -112,25 +112,29 @@ const buildResourceConditions = ({
             select 1
             from ${scopes.table}
             where ${scopes.fields.resourceId} = ${resources.fields.id}
-            ${buildHiddenManagementApiScopeExclusion()}
+            ${buildHiddenManagementApiScopeExclusion(tenantId)}
             ${buildAssignableScopeExclusion(excludeRoleId)}
           )`,
         ]
       : []),
     ...(search && search.matches.length > 0
-      ? [buildResourceSearchConditions(search, excludeRoleId)]
+      ? [buildResourceSearchConditions(search, excludeRoleId, tenantId)]
       : []),
   ];
 
   return conditionalArraySql(conditions, (value) => sql`where ${sql.join(value, sql` and `)}`);
 };
 
-export const createResourceQueries = (pool: CommonQueryMethods, wellKnownCache: WellKnownCache) => {
+export const createResourceQueries = (
+  pool: CommonQueryMethods,
+  wellKnownCache: WellKnownCache,
+  tenantId?: string
+) => {
   const findTotalNumberOfResources = async (options?: ResourceQueryOptions) => {
     const { count } = await pool.one<{ count: string }>(sql`
       select count(*)
       from ${table}
-      ${buildResourceConditions(options)}
+      ${buildResourceConditions(options, tenantId)}
     `);
 
     return { count: Number(count) };
@@ -144,7 +148,7 @@ export const createResourceQueries = (pool: CommonQueryMethods, wellKnownCache: 
     pool.any<Resource>(sql`
       select ${sql.join(Object.values(fields), sql`, `)}
       from ${table}
-      ${buildResourceConditions(options)}
+      ${buildResourceConditions(options, tenantId)}
       order by ${fields.id}
       ${conditionalSql(limit, (value) => sql`limit ${value}`)}
       ${conditionalSql(offset, (value) => sql`offset ${value}`)}

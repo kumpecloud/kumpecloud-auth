@@ -1,5 +1,5 @@
 import type { ResourceResponse, ScopeResponse } from '@logto/schemas';
-import { isManagementApi, PredefinedScope, RoleType } from '@logto/schemas';
+import { PredefinedScope, RoleType } from '@logto/schemas';
 import { conditional } from '@silverhand/essentials';
 import classNames from 'classnames';
 import type { ChangeEvent } from 'react';
@@ -16,6 +16,7 @@ import Pagination from '@/ds-components/Pagination';
 import TextInput from '@/ds-components/TextInput';
 import type { RequestError } from '@/hooks/use-api';
 import useDebounce from '@/hooks/use-debounce';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 import transferLayout from '@/scss/transfer.module.scss';
 import { buildUrl, formatSearchKeyword } from '@/utils/url';
 
@@ -35,6 +36,7 @@ const pageSize = defaultPageSize;
 
 function SourceScopesBox({ roleId, roleType, selectedScopes, onChange }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
+  const isManagementApi = useIsManagementApi();
 
   const [page, setPage] = useState(1);
   const [keyword, setKeyword] = useState('');
@@ -142,7 +144,7 @@ function SourceScopesBox({ roleId, roleType, selectedScopes, onChange }: Props) 
         };
       })
       .filter(({ scopes }) => scopes.length > 0);
-  }, [allResources, keyword]);
+  }, [allResources, isManagementApi, keyword]);
 
   const isEmpty = !isLoading && !hasError && dataSource.length === 0;
 

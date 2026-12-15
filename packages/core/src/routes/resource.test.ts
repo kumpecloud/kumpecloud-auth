@@ -198,11 +198,23 @@ describe('resource routes', () => {
     expect(response.status).toEqual(400);
   });
 
+  it('PATCH /resources/:id allows customer APIs on the kumpe.app host', async () => {
+    const { findResourceById } = resources;
+    findResourceById.mockResolvedValueOnce({
+      ...mockResource,
+      indicator: 'https://mallowanceviewer.kumpe.app/api',
+    });
+
+    await expect(
+      resourceRequest.patch('/resources/foo').send({ name: 'Allowance Viewer' })
+    ).resolves.toHaveProperty('status', 200);
+  });
+
   it('PATCH /resources/:id should throw when trying to modify management API', async () => {
     const { findResourceById } = resources;
     findResourceById.mockResolvedValueOnce({
       ...mockResource,
-      indicator: getManagementApiResourceIndicator('mock'),
+      indicator: getManagementApiResourceIndicator('mock_id'),
     });
     await expect(resourceRequest.patch('/resources/foo')).resolves.toHaveProperty('status', 400);
   });
@@ -211,11 +223,21 @@ describe('resource routes', () => {
     await expect(resourceRequest.delete('/resources/foo')).resolves.toHaveProperty('status', 204);
   });
 
+  it('DELETE /resources/:id allows customer APIs on the kumpe.app host', async () => {
+    const { findResourceById } = resources;
+    findResourceById.mockResolvedValueOnce({
+      ...mockResource,
+      indicator: 'https://mallowanceviewer.kumpe.app/api',
+    });
+
+    await expect(resourceRequest.delete('/resources/foo')).resolves.toHaveProperty('status', 204);
+  });
+
   it('DELETE /resources/:id should throw when trying to delete management API', async () => {
     const { findResourceById } = resources;
     findResourceById.mockResolvedValueOnce({
       ...mockResource,
-      indicator: getManagementApiResourceIndicator('mock'),
+      indicator: getManagementApiResourceIndicator('mock_id'),
     });
     await expect(resourceRequest.delete('/resources/foo')).resolves.toHaveProperty('status', 400);
   });

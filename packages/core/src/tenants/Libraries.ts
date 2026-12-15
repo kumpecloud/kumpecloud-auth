@@ -63,7 +63,7 @@ export default class Libraries {
   verificationStatuses = createVerificationStatusLibrary(this.queries);
   samlApplications = createSamlApplicationsLibrary(this.queries);
   samlSsoConnectorSigningKeys = createSamlSsoConnectorSigningKeyLibrary(this.queries);
-  roleScopes = createRoleScopeLibrary(this.queries);
+  roleScopes = createRoleScopeLibrary(this.queries, this.tenantId);
   domains = createDomainLibrary(this.queries);
   protectedApps = createProtectedAppLibrary(this.queries);
 

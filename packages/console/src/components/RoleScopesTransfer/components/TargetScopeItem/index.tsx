@@ -1,6 +1,8 @@
 import type { ScopeResponse } from '@logto/schemas';
+import { useContext } from 'react';
 
 import Close from '@/assets/icons/close.svg?react';
+import { TenantsContext } from '@/contexts/TenantsProvider';
 import IconButton from '@/ds-components/IconButton';
 import { Tooltip } from '@/ds-components/Tip';
 
@@ -14,11 +16,15 @@ type Props = {
 };
 
 function TargetScopeItem({ scope, onDelete }: Props) {
+  const { currentTenantId } = useContext(TenantsContext);
   const {
     name,
     resource: { name: resourceName },
   } = scope;
-  const managementApiDescription = getManagementApiScopeDescription(scope);
+  const managementApiDescription = getManagementApiScopeDescription(
+    scope,
+    currentTenantId || undefined
+  );
 
   return (
     <div className={styles.targetScopeItem}>

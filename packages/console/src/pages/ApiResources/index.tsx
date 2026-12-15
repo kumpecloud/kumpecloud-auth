@@ -1,5 +1,5 @@
 import type { Resource } from '@logto/schemas';
-import { isManagementApi, Theme } from '@logto/schemas';
+import { Theme } from '@logto/schemas';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import useSWR from 'swr';
@@ -21,6 +21,7 @@ import Table from '@/ds-components/Table';
 import Tag from '@/ds-components/Tag';
 import type { RequestError } from '@/hooks/use-api';
 import useCurrentTenantScopes from '@/hooks/use-current-tenant-scopes';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 import useSearchParametersWatcher from '@/hooks/use-search-parameters-watcher';
 import useTenantPathname from '@/hooks/use-tenant-pathname';
 import useTheme from '@/hooks/use-theme';
@@ -64,6 +65,7 @@ function ApiResources() {
   const [apiResources, totalCount] = data ?? [];
 
   const { ApiIcon, ManagementApiIcon } = icons[theme];
+  const isManagementApi = useIsManagementApi();
   const isCreating = match(createApiResourcePathname);
 
   return (

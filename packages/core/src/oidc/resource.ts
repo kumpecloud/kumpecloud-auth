@@ -115,7 +115,7 @@ export const findResourceScopes = async ({
   // Fine-grained Management API access: do not issue unreleased built-in Management API scopes
   // when dev features are off (e.g. after backfill or during a flag rollback), while preserving
   // `all` and any legacy custom scopes on the Management API resource.
-  if (!EnvSet.values.isDevFeaturesEnabled && isManagementApi(indicator)) {
+  if (!EnvSet.values.isDevFeaturesEnabled && isManagementApi(indicator, libraries.tenantId)) {
     return scopes.filter(({ name }) => !isFineGrainedManagementApiScope(name));
   }
 

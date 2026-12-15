@@ -11,6 +11,7 @@ import { countQuotaScopes } from '@/components/RoleScopesTransfer/utils';
 import SkuName from '@/components/SkuName';
 import { isDevFeaturesEnabled } from '@/consts/env';
 import { SubscriptionDataContext } from '@/contexts/SubscriptionDataProvider';
+import { TenantsContext } from '@/contexts/TenantsProvider';
 import Button from '@/ds-components/Button';
 import FormField from '@/ds-components/FormField';
 import ModalLayout from '@/ds-components/ModalLayout';
@@ -31,6 +32,7 @@ function AssignPermissionsModal({ roleId, roleType, onClose }: Props) {
     currentSubscriptionQuota,
     hasSurpassedSubscriptionQuotaLimit,
   } = useContext(SubscriptionDataContext);
+  const { currentTenantId } = useContext(TenantsContext);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scopes, setScopes] = useState<ScopeResponse[]>([]);
 
@@ -56,7 +58,11 @@ function AssignPermissionsModal({ roleId, roleType, onClose }: Props) {
 
   // Fine-grained Management API access: exclude built-in Management API scopes from
   // `scopesPerRoleLimit` when dev features are enabled (matching Core `POST /roles/:id/scopes`).
-  const quotaScopeCount = countQuotaScopes(scopes);
+  const quotaScopeCount = countQuotaScopes(
+    scopes,
+    isDevFeaturesEnabled,
+    currentTenantId || undefined
+  );
   const shouldSkipManagementApiOnlyQuotaCheck =
     isDevFeaturesEnabled && roleType === RoleType.MachineToMachine && quotaScopeCount === 0;
 

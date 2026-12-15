@@ -85,10 +85,11 @@ export const toggleScopesSelection = (
  */
 export const countQuotaScopes = (
   scopes: readonly ScopeResponse[] = [],
-  excludeManagementApiScopes = isDevFeaturesEnabled
+  excludeManagementApiScopes = isDevFeaturesEnabled,
+  tenantId?: string
 ): number =>
   excludeManagementApiScopes
-    ? scopes.filter(({ resource: { indicator } }) => !isManagementApi(indicator)).length
+    ? scopes.filter(({ resource: { indicator } }) => !isManagementApi(indicator, tenantId)).length
     : scopes.length;
 
 /**
@@ -98,12 +99,13 @@ export const countQuotaScopes = (
 export const getManagementApiScopeDescription = (
   scope: Pick<ScopeResponse, 'description'> & {
     resource?: Pick<ScopeResponse['resource'], 'indicator'>;
-  }
+  },
+  tenantId?: string
 ): string | undefined =>
   // Fine-grained Management API access: surface built-in scope descriptions in the role permission picker.
   isDevFeaturesEnabled &&
   scope.resource &&
-  isManagementApi(scope.resource.indicator) &&
+  isManagementApi(scope.resource.indicator, tenantId) &&
   scope.description
     ? scope.description
     : undefined;

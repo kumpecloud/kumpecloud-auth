@@ -191,7 +191,7 @@ export default function resourceRoutes<T extends ManagementApiRouter>(
 
       const { indicator } = await findResourceById(id);
       assertThat(
-        !isManagementApi(indicator),
+        !isManagementApi(indicator, tenantId),
         new RequestError({ code: 'resource.cannot_modify_management_api' })
       );
 
@@ -235,7 +235,7 @@ export default function resourceRoutes<T extends ManagementApiRouter>(
       const { indicator } = await findResourceById(id);
 
       assertThat(
-        !isManagementApi(indicator),
+        !isManagementApi(indicator, tenantId),
         new RequestError({ code: 'resource.cannot_delete_management_api' })
       );
       await deleteResourceById(id);

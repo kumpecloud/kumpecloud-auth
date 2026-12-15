@@ -63,10 +63,10 @@ export default class Queries {
   logs = createLogQueries(this.pool);
   oidcModelInstances = createOidcModelInstanceQueries(this.pool);
   passcodes = createPasscodeQueries(this.pool);
-  resources = createResourceQueries(this.pool, this.wellKnownCache);
+  public readonly resources: ReturnType<typeof createResourceQueries>;
   rolesScopes = createRolesScopesQueries(this.pool);
   roles = createRolesQueries(this.pool);
-  scopes = createScopeQueries(this.pool);
+  public readonly scopes: ReturnType<typeof createScopeQueries>;
   logtoConfigs = createLogtoConfigQueries(this.pool, this.wellKnownCache);
   signInExperiences = createSignInExperienceQueries(this.pool, this.wellKnownCache);
   users = createUserQueries(this.pool);
@@ -79,7 +79,7 @@ export default class Queries {
   domains = createDomainsQueries(this.pool);
   dailyActiveUsers = createDailyActiveUsersQueries(this.pool);
   dailyTokenUsage = createDailyTokenUsageQueries(this.pool);
-  organizations = new OrganizationQueries(this.pool);
+  public readonly organizations: OrganizationQueries;
   ssoConnectors = new SsoConnectorQueries(this.pool);
   userSsoIdentities = new UserSsoIdentityQueries(this.pool);
   userSignInCountries = createUserSignInCountriesQueries(this.pool);
@@ -105,6 +105,11 @@ export default class Queries {
 
   constructor(
     public readonly pool: CommonQueryMethods,
-    public readonly wellKnownCache: WellKnownCache
-  ) {}
+    public readonly wellKnownCache: WellKnownCache,
+    tenantId?: string
+  ) {
+    this.resources = createResourceQueries(pool, wellKnownCache, tenantId);
+    this.scopes = createScopeQueries(pool, tenantId);
+    this.organizations = new OrganizationQueries(pool, tenantId);
+  }
 }

@@ -123,7 +123,7 @@ export default class Tenant implements TenantContext {
     private readonly customDomain: string | undefined,
     public readonly withDefaultTenant: WithDefaultTenant,
     public readonly wellKnownCache: WellKnownCache,
-    public readonly queries = new Queries(envSet.pool, wellKnownCache),
+    public readonly queries = new Queries(envSet.pool, wellKnownCache, id),
     public readonly logtoConfigs = createLogtoConfigLibrary(queries),
     public readonly cloudConnection = createCloudConnectionLibrary(logtoConfigs),
     public readonly connectors = createConnectorLibrary(queries, cloudConnection),

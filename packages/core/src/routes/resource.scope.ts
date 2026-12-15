@@ -16,6 +16,7 @@ export default function resourceScopeRoutes<T extends ManagementApiRouter>(
   ...[
     router,
     {
+      id: tenantId,
       queries,
       libraries: { quota },
     },
@@ -97,7 +98,7 @@ export default function resourceScopeRoutes<T extends ManagementApiRouter>(
 
       const { indicator } = await findResourceById(resourceId);
       assertThat(
-        !isManagementApi(indicator),
+        !isManagementApi(indicator, tenantId),
         new RequestError({ code: 'resource.cannot_modify_management_api' })
       );
 
@@ -137,7 +138,7 @@ export default function resourceScopeRoutes<T extends ManagementApiRouter>(
 
       const { indicator } = await findResourceById(resourceId);
       assertThat(
-        !isManagementApi(indicator),
+        !isManagementApi(indicator, tenantId),
         new RequestError({ code: 'resource.cannot_modify_management_api' })
       );
 
@@ -172,7 +173,7 @@ export default function resourceScopeRoutes<T extends ManagementApiRouter>(
 
       const { indicator } = await findResourceById(resourceId);
       assertThat(
-        !isManagementApi(indicator),
+        !isManagementApi(indicator, tenantId),
         new RequestError({ code: 'resource.cannot_modify_management_api' })
       );
 

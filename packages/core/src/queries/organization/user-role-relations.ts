@@ -25,7 +25,10 @@ type OrganizationRoleRuleMatch = {
 export class UserRoleRelationQueries extends RelationQueries<
   [typeof Organizations, typeof OrganizationRoles, typeof Users]
 > {
-  constructor(pool: CommonQueryMethods) {
+  constructor(
+    pool: CommonQueryMethods,
+    private readonly tenantId?: string
+  ) {
     super(pool, OrganizationRoleUserRelations.table, Organizations, OrganizationRoles, Users);
   }
 
@@ -61,7 +64,7 @@ export class UserRoleRelationQueries extends RelationQueries<
     organizationId?: string | readonly string[]
   ): Promise<readonly ResourceScopeEntity[]> {
     if (
-      isManagementApi(resourceIndicator) ||
+      isManagementApi(resourceIndicator, this.tenantId) ||
       (Array.isArray(organizationId) && organizationId.length === 0)
     ) {
       return [];

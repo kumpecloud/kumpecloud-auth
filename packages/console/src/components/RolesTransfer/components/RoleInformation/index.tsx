@@ -1,9 +1,10 @@
-import { RoleType, type ScopeResponse, isManagementApi, type RoleResponse } from '@logto/schemas';
+import { RoleType, type ScopeResponse, type RoleResponse } from '@logto/schemas';
 import useSWR from 'swr';
 
 import ManagementApiAccessFlag from '@/assets/icons/management-api-access.svg?react';
 import DynamicT from '@/ds-components/DynamicT';
 import { Tooltip } from '@/ds-components/Tip';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 
 import styles from './index.module.scss';
 
@@ -12,6 +13,7 @@ type Props = {
 };
 
 function RoleInformation({ role }: Props) {
+  const isManagementApi = useIsManagementApi();
   const { id, name, type } = role;
   const { data } = useSWR<ScopeResponse[]>(
     type === RoleType.MachineToMachine && `api/roles/${id}/scopes`

@@ -20,7 +20,10 @@ import { convertToIdentifiers } from '#src/utils/sql.js';
 export class ApplicationRoleRelationQueries extends RelationQueries<
   [typeof Organizations, typeof OrganizationRoles, typeof Applications]
 > {
-  constructor(pool: CommonQueryMethods) {
+  constructor(
+    pool: CommonQueryMethods,
+    private readonly tenantId?: string
+  ) {
     super(
       pool,
       OrganizationRoleApplicationRelations.table,
@@ -64,7 +67,7 @@ export class ApplicationRoleRelationQueries extends RelationQueries<
     applicationId: string,
     resourceIndicator: string
   ): Promise<readonly Scope[]> {
-    if (isManagementApi(resourceIndicator)) {
+    if (isManagementApi(resourceIndicator, this.tenantId)) {
       return [];
     }
 

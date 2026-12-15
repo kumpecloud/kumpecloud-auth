@@ -1,4 +1,4 @@
-import { isManagementApi, type ScopeResponse } from '@logto/schemas';
+import type { ScopeResponse } from '@logto/schemas';
 import classNames from 'classnames';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,7 @@ import { isDevFeaturesEnabled } from '@/consts/env';
 import Button from '@/ds-components/Button';
 import Checkbox from '@/ds-components/Checkbox';
 import IconButton from '@/ds-components/IconButton';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 import { onKeyDownHandler } from '@/utils/a11y';
 
 import type { DetailedResourceResponse } from '../../types';
@@ -33,6 +34,7 @@ function ResourceItem({
   onSelectScopes,
 }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
+  const isManagementApi = useIsManagementApi();
   const { name, scopes, canToggleAllReadOnlyScopes } = resource;
   const selectedScopesCount = selectedScopes.length;
   const totalScopesCount = scopes.length;

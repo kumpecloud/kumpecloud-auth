@@ -1,5 +1,5 @@
 import type { Resource } from '@logto/schemas';
-import { isManagementApi, Theme } from '@logto/schemas';
+import { Theme } from '@logto/schemas';
 import { conditionalArray } from '@silverhand/essentials';
 import classNames from 'classnames';
 import { useEffect, useState } from 'react';
@@ -24,6 +24,7 @@ import TabNav, { TabNavItem } from '@/ds-components/TabNav';
 import type { RequestError } from '@/hooks/use-api';
 import useApi from '@/hooks/use-api';
 import useDocumentationUrl from '@/hooks/use-documentation-url';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 import useTenantPathname from '@/hooks/use-tenant-pathname';
 import useTheme from '@/hooks/use-theme';
 
@@ -52,6 +53,7 @@ function ApiResourceDetails() {
   const { ApiIcon, ManagementApiIcon } = icons[theme];
 
   const isOnPermissionPage = pathname.endsWith(ApiResourceDetailsTabs.Permissions);
+  const isManagementApi = useIsManagementApi();
   const isLogtoManagementApiResource = isManagementApi(data?.indicator ?? '');
   const Icon = isLogtoManagementApiResource ? ManagementApiIcon : ApiIcon;
 

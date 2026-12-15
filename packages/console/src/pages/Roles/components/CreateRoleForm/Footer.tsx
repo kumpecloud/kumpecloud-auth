@@ -8,8 +8,10 @@ import QuotaGuardFooter from '@/components/QuotaGuardFooter';
 import { countQuotaScopes } from '@/components/RoleScopesTransfer/utils';
 import SkuName from '@/components/SkuName';
 import { addOnPricingExplanationLink } from '@/consts';
+import { isDevFeaturesEnabled } from '@/consts/env';
 import { rbacEnabledAddOnUnitPrice } from '@/consts/subscriptions';
 import { SubscriptionDataContext } from '@/contexts/SubscriptionDataProvider';
+import { TenantsContext } from '@/contexts/TenantsProvider';
 import Button from '@/ds-components/Button';
 import TextLink from '@/ds-components/TextLink';
 import useUserPreferences from '@/hooks/use-user-preferences';
@@ -32,6 +34,7 @@ function Footer({ roleType, scopes, isCreating, onClickCreate }: Props) {
     hasReachedSubscriptionQuotaLimit,
     hasSurpassedSubscriptionQuotaLimit,
   } = useContext(SubscriptionDataContext);
+  const { currentTenantId } = useContext(TenantsContext);
 
   const isPaidTenant = isPaidPlan(planId, isEnterprisePlan);
 
@@ -41,7 +44,11 @@ function Footer({ roleType, scopes, isCreating, onClickCreate }: Props) {
 
   // Fine-grained Management API access: exclude built-in Management API scopes from
   // `scopesPerRoleLimit` when dev features are enabled.
-  const quotaScopeCount = countQuotaScopes(scopes);
+  const quotaScopeCount = countQuotaScopes(
+    scopes,
+    isDevFeaturesEnabled,
+    currentTenantId || undefined
+  );
 
   const hasScopesPerRoleSurpassedLimit =
     quotaScopeCount > 0 &&

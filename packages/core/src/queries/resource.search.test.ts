@@ -1,4 +1,5 @@
 import {
+  getTenantManagementApiIndicators,
   managementApiIndicatorPattern,
   Resources,
   RolesScopes,
@@ -61,6 +62,30 @@ describe('resource query search and scope filters', () => {
     await expect(findTotalNumberOfResources({ excludeManagementApis: true })).resolves.toEqual({
       count: 10,
     });
+  });
+
+  it('excludes only the current tenant Management API indicators', async () => {
+    const { createResourceQueries: createScopedResourceQueries } = await import('./resource.js');
+    const { findTotalNumberOfResources: findScopedTotal } = createScopedResourceQueries(
+      pool,
+      wellKnownCache,
+      'default'
+    );
+    const indicators = [...getTenantManagementApiIndicators('default')];
+    const expectSql = sql`
+      select count(*)
+      from ${table}
+      where ${fields.indicator} not in (${sql.join(indicators, sql`, `)})
+    `;
+
+    mockQuery.mockImplementationOnce(async (sql, values) => {
+      expectSqlAssert(sql, expectSql.sql);
+      expect(values).toEqual(expectSql.values);
+
+      return createMockQueryResult([{ count: 4 }]);
+    });
+
+    await expect(findScopedTotal({ excludeManagementApis: true })).resolves.toEqual({ count: 4 });
   });
 
   it('findAllResources excluding Management API', async () => {

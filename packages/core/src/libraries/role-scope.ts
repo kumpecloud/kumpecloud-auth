@@ -6,7 +6,7 @@ import type Queries from '#src/tenants/Queries.js';
 import assertThat from '#src/utils/assert-that.js';
 import { isFineGrainedManagementApiScope } from '#src/utils/resource.js';
 
-export const createRoleScopeLibrary = (queries: Queries) => {
+export const createRoleScopeLibrary = (queries: Queries, tenantId?: string) => {
   const {
     roles: { findRoleById },
     scopes: { findScopeById },
@@ -35,7 +35,7 @@ export const createRoleScopeLibrary = (queries: Queries) => {
 
           if (shouldCheckHiddenManagementApiScope) {
             assertThat(
-              !isManagementApi(indicator),
+              !isManagementApi(indicator, tenantId),
               new RequestError({
                 code: 'entity.not_exists_with_id',
                 name: Scopes.table,
@@ -48,7 +48,7 @@ export const createRoleScopeLibrary = (queries: Queries) => {
           // 2. Make sure management API scopes can not be assigned to user roles.
           if (roleType === RoleType.User) {
             assertThat(
-              !isManagementApi(indicator),
+              !isManagementApi(indicator, tenantId),
               'role.management_api_scopes_not_assignable_to_user_role'
             );
           }

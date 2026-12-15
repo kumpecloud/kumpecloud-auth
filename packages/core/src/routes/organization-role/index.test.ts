@@ -22,7 +22,7 @@ const managementApiResource: Resource = {
   tenantId: 'default',
   id: 'mapi-resource-id',
   name: 'Logto Management API',
-  indicator: getManagementApiResourceIndicator('default'),
+  indicator: getManagementApiResourceIndicator('mock_id'),
   isDefault: false,
   accessTokenTtl: 3600,
 };
@@ -31,7 +31,7 @@ const customerApiResource: Resource = {
   tenantId: 'default',
   id: 'customer-resource-id',
   name: 'Customer API',
-  indicator: 'https://api.example.com',
+  indicator: 'https://mallowanceviewer.kumpe.app/api',
   isDefault: false,
   accessTokenTtl: 3600,
 };

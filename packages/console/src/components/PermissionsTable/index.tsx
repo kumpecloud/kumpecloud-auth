@@ -1,5 +1,5 @@
 import type { AdminConsoleKey } from '@logto/phrases';
-import { isManagementApi, type ScopeResponse } from '@logto/schemas';
+import type { ScopeResponse } from '@logto/schemas';
 import { conditional } from '@silverhand/essentials';
 import { useState } from 'react';
 import { toast } from 'react-hot-toast';
@@ -20,6 +20,7 @@ import TextLink from '@/ds-components/TextLink';
 import useApi from '@/hooks/use-api';
 import useCurrentTenantScopes from '@/hooks/use-current-tenant-scopes';
 import useDocumentationUrl from '@/hooks/use-documentation-url';
+import { useIsManagementApi } from '@/hooks/use-is-management-api';
 
 import ActionsButton from '../ActionsButton';
 import Breakable from '../Breakable';
@@ -97,6 +98,7 @@ function PermissionsTable({
   deletionText,
 }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'admin_console' });
+  const isManagementApi = useIsManagementApi();
   const {
     access: { isReadOnly: isReadOnlyMember },
   } = useCurrentTenantScopes();

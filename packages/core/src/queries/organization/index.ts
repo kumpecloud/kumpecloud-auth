@@ -313,11 +313,11 @@ export default class OrganizationQueries extends SchemaQueries<
     /** Queries for organization - user relations. */
     users: new UserRelationQueries(this.pool),
     /** Queries for organization - organization role - user relations. */
-    usersRoles: new UserRoleRelationQueries(this.pool),
+    usersRoles: new UserRoleRelationQueries(this.pool, this.tenantId),
     /** Queries for organization - application relations. */
     apps: new ApplicationRelationQueries(this.pool),
     /** Queries for organization - organization role - application relations. */
-    appsRoles: new ApplicationRoleRelationQueries(this.pool),
+    appsRoles: new ApplicationRoleRelationQueries(this.pool, this.tenantId),
     invitationsRoles: new TwoRelationsQueries(
       this.pool,
       OrganizationInvitationRoleRelations.table,
@@ -339,7 +339,10 @@ export default class OrganizationQueries extends SchemaQueries<
     getJitOrganizationsByIds: this.getJitOrganizationsByIds.bind(this),
   };
 
-  constructor(pool: CommonQueryMethods) {
+  constructor(
+    pool: CommonQueryMethods,
+    public readonly tenantId?: string
+  ) {
     super(pool, Organizations);
   }
 

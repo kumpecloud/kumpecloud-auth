@@ -1,5 +1,7 @@
 import type { ScopeResponse } from '@logto/schemas';
+import { useContext } from 'react';
 
+import { TenantsContext } from '@/contexts/TenantsProvider';
 import Checkbox from '@/ds-components/Checkbox';
 import { Tooltip } from '@/ds-components/Tip';
 import { onKeyDownHandler } from '@/utils/a11y';
@@ -15,7 +17,11 @@ type Props = {
 };
 
 function SourceScopeItem({ scope, scope: { name }, isSelected, onSelect }: Props) {
-  const managementApiDescription = getManagementApiScopeDescription(scope);
+  const { currentTenantId } = useContext(TenantsContext);
+  const managementApiDescription = getManagementApiScopeDescription(
+    scope,
+    currentTenantId || undefined
+  );
 
   const itemContent = (
     <div className={styles.content}>

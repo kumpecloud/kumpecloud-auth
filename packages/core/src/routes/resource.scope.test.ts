@@ -95,11 +95,25 @@ describe('resource scope routes', () => {
     expect(response.status).toEqual(400);
   });
 
+  it('POST /resources/:id/scopes allows scopes on customer kumpe.app APIs', async () => {
+    const { findResourceById } = resources;
+    findResourceById.mockResolvedValueOnce({
+      ...mockResource,
+      indicator: 'https://mallowanceviewer.kumpe.app/api',
+    });
+
+    await expect(
+      resourceScopeRequest
+        .post('/resources/foo/scopes')
+        .send({ name: 'read:allowance', description: 'description' })
+    ).resolves.toHaveProperty('status', 201);
+  });
+
   it('POST /resources/:id/scopes should throw when the resource is management API', async () => {
     const { findResourceById } = resources;
     findResourceById.mockResolvedValueOnce({
       ...mockResource,
-      indicator: getManagementApiResourceIndicator('mock'),
+      indicator: getManagementApiResourceIndicator('mock_id'),
     });
     await expect(
       resourceScopeRequest
@@ -128,7 +142,7 @@ describe('resource scope routes', () => {
     const { findResourceById } = resources;
     findResourceById.mockResolvedValueOnce({
       ...mockResource,
-      indicator: getManagementApiResourceIndicator('mock'),
+      indicator: getManagementApiResourceIndicator('mock_id'),
     });
     await expect(
       resourceScopeRequest
@@ -148,7 +162,7 @@ describe('resource scope routes', () => {
     const { findResourceById } = resources;
     findResourceById.mockResolvedValueOnce({
       ...mockResource,
-      indicator: getManagementApiResourceIndicator('mock'),
+      indicator: getManagementApiResourceIndicator('mock_id'),
     });
     await expect(resourceScopeRequest.delete('/resources/foo/scopes/foz')).resolves.toHaveProperty(
       'status',

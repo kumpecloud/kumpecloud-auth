@@ -52,7 +52,7 @@ export default function organizationRoleRoutes<T extends ManagementApiRouter>(
     const foundResources = await resources.findResourcesByIds(resourceIds);
 
     assertThat(
-      foundResources.every(({ indicator }) => !isManagementApi(indicator)),
+      foundResources.every(({ indicator }) => !isManagementApi(indicator, tenantId)),
       new RequestError({
         code: 'role.management_api_scopes_not_assignable_to_organization_role',
         status: 422,
